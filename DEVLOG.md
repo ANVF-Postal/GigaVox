@@ -16,3 +16,6 @@ All 16 checks passed: compilation and unit tests, orbit, free flight, mouse look
 
 ## Sparse GPU prototype
 128^3 bounded terrain, 8^3 bricks, 16^3 dense page table, GPU pool with 512 extra slots (bounded by page count), slot reuse and incremental updates. Empty brick traversal jumps to next brick boundary; CPU picking remains cell DDA. F2 toggles FIFO/Immediate if supported. Title shows active bricks and presentation mode; terminal reports reserved GPU payload. No GPU timestamps yet. Pool capacity exhaustion rejects edits; no streaming, mixed resolution or automatic pool growth yet. Build, shader and visual regression testing pending; check seams and grazing rays.
+
+## Sparse GPU validation — user report
+All 12 checks passed, including unit tests, terrain, visible seams/holes, camera, picking, edits across brick boundaries, VSync toggling and resizing/capture. RTX 5090, NVIDIA driver 591.44, Vulkan. VSync 180 FPS; uncapped over 3500 FPS, resolution not supplied. 729 active / 1241 reserved bricks; GPU pool plus page table 2,557,952 bytes. Dense equivalent 8,388,608 bytes; reserved sparse payload reduction 69.5%. No issues observed. FPS is user-reported throughput, not a timestamp measurement; no controlled dense-vs-sparse speed comparison yet. Next: reproducible benchmarks, GPU timestamps and scalable hierarchy.
