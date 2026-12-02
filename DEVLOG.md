@@ -7,3 +7,6 @@ Founder reports successful CPU executable with expected output on Windows. Unit-
 
 ## First GPU validation — user report
 Windows 11 / RTX 5090: compilation, adapter detection, window, terrain, stone structure, orbit, pause/resume, resize, minimize/restore and Escape exit all passed. Reported 180 FPS; resolution, present mode and GPU timings not measured. This is a smoke test, not an uncapped benchmark. Next: first-person free-flight camera and interactive editing. No unit-test output separately verified.
+
+## Interactive viewer
+Added Tab-toggle free flight, raw mouse look, WASD/E/Q, Shift boost, scroll speed, material keys 1–4, crosshair and selected voxel tint. Left removes; right places in preceding empty cell. CPU DDA picking tests added; edits update authoritative sparse CPU world and upload only one 4-byte GPU cell. Existing orbit mode retained. Prototype limited to 32^3, no collisions or persistence. Compilation and Windows mouse capture testing pending.
