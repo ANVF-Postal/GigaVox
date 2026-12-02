@@ -2,7 +2,7 @@ use gigavox::{World,Position,AIR};
 use glam::Vec3;
 
 pub struct Hit { pub cell:Position, pub previous:Option<Position> }
-pub fn inside(p:Position)->bool { p.iter().all(|&v|(0..128).contains(&v)) }
+pub fn inside(p:Position)->bool { p.iter().all(|&v|(0..256).contains(&v)) }
 
 /// Reference traversal for the bounded viewer grid, including entry from outside.
 pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit> {
@@ -12,7 +12,7 @@ pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit> {
     for a in 0..3 {if d[a].abs()<0.000001 {d[a]=if d[a]>=0.0 {0.000001}else{-0.000001};}}
     let inv=1.0/d;
     let t0=-origin*inv;
-    let t1=(Vec3::splat(128.0)-origin)*inv;
+    let t1=(Vec3::splat(256.0)-origin)*inv;
     let enter=t0.min(t1).max_element().max(0.0);
     let exit=t0.max(t1).min_element().min(reach);
     if exit<enter {return None;}
@@ -22,7 +22,7 @@ pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit> {
     let mut side=[0.0;3];
     for a in 0..3 {side[a]=(p[a] as f32+if step[a]>0 {1.0}else{0.0}-start[a])*inv[a];}
     let mut previous=None;
-    for _ in 0..400 {
+    for _ in 0..800 {
         if !inside(p) {break;}
         if world.get(p)!=AIR {return Some(Hit{cell:p,previous});}
         previous=Some(p);
