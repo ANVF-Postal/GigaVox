@@ -122,6 +122,15 @@ impl World {
         }
         self.bricks.get(&b).map_or(0,|n|encode(n,arena))
     }
+    pub fn root_node_count(&self,b:Position)->usize{self.bricks.get(&b).map_or(0,Node::nodes)}
+    /// Transfer independently generated, disjoint roots into the resident world.
+    pub fn merge_region(&mut self,other:World){self.bricks.extend(other.bricks);}
+    pub fn retain_regions(&mut self,min:[i64;2],max:[i64;2]){
+        self.bricks.retain(|b,_|{
+            let x=b[0].div_euclid(16);let z=b[2].div_euclid(16);
+            x>=min[0]&&x<max[0]&&z>=min[1]&&z<max[1]
+        });
+    }
     pub fn roots(&self)->impl Iterator<Item=Position>+'_ {self.bricks.keys().copied()}
     pub fn brick_count(&self)->usize {self.bricks.len()}
 }
