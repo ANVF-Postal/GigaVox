@@ -49,9 +49,6 @@ impl Pool {
     pub fn active(&self)->usize {self.active}
     pub fn uniform(&self)->usize {self.uniform}
     pub fn bytes(&self)->usize {(self.pages.len()+self.cells.len())*4}
-    pub fn edit(&mut self,p:Position,m:Material)->Option<Change>{
-        self.edit_cell(p,0,m)
-    }
     pub fn edit_cell(&mut self,p:Position,level:u32,m:Material)->Option<Change>{
         if !inside(p) || level>3{return None;}
         let (page,offset,coarse)=address(p);
@@ -89,10 +86,10 @@ mod tests {
     use super::*;
     #[test] fn alloc_reclaim_reuse(){
         let w=World::default();let mut p=Pool::from_world(&w);
-        let a=p.edit([1,2,3],7).unwrap();
+        let a=p.edit_cell([1,2,3],0,7).unwrap();
         let slot=p.pages[a.page];assert_eq!(p.active(),1);assert_eq!(p.pages[a.coarse],1);
-        p.edit([1,2,3],0).unwrap();assert_eq!(p.active(),0);assert_eq!(p.pages[a.coarse],0);
-        let b=p.edit([40,2,3],4).unwrap();assert_eq!(p.pages[b.page],slot);
+        p.edit_cell([1,2,3],0,0).unwrap();assert_eq!(p.active(),0);assert_eq!(p.pages[a.coarse],0);
+        let b=p.edit_cell([40,2,3],0,4).unwrap();assert_eq!(p.pages[b.page],slot);
         assert_eq!(p.cells[(slot as usize-1)*512..slot as usize*512].iter().filter(|&&v|v!=0).count(),1);
     }
     #[test] fn coarse_edit_matches_cpu() {
@@ -110,11 +107,11 @@ mod tests {
         let mut w=World::default();
         for z in 0..8 {for y in 0..8 {for x in 0..8 {w.set([x,y,z],2);}}}
         let mut p=Pool::from_world(&w);assert_eq!(p.uniform(),1);
-        let a=p.edit([1,2,3],0).unwrap();assert_eq!(p.uniform(),0);
+        let a=p.edit_cell([1,2,3],0,0).unwrap();assert_eq!(p.uniform(),0);
         let slot=a.slot.unwrap();let (_,offset,_)=address([1,2,3]);
         assert_eq!(p.cells[slot*512+offset],0);
         assert_eq!(p.cells[slot*512..(slot+1)*512].iter().filter(|&&v|v==2).count(),511);
-        p.edit([1,2,3],2).unwrap();assert_eq!(p.uniform(),1);
+        p.edit_cell([1,2,3],0,2).unwrap();assert_eq!(p.uniform(),1);
         assert_eq!(p.pages[a.page],UNIFORM|2);assert_eq!(p.pages[a.coarse],1);
     }
 }
