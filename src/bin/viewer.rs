@@ -275,3 +275,20 @@ fn capture(window:&winit::window::Window)->bool {
     ok
 }
 fn release(window:&winit::window::Window) { let _=window.set_cursor_grab(CursorGrabMode::None);window.set_cursor_visible(true); }
+
+#[cfg(test)]
+mod brush_tests {
+    use super::*;
+    #[test] fn flexible_face_placement(){
+        let hit=picking::Hit{cell:[35,45,63],previous:Some([35,46,63])};
+        assert_eq!(brush_origin(&hit,5,0,false,true),Some([35,46,63]));
+        assert_eq!(brush_origin(&hit,5,2,false,true),Some([32,46,60]));
+        assert_eq!(brush_origin(&hit,5,0,true,true),Some([32,64,32]));
+        assert_eq!(brush_origin(&hit,5,0,false,false),Some([35,14,63]));
+    }
+    #[test] fn flexible_negative_face(){
+        let hit=picking::Hit{cell:[35,45,63],previous:Some([34,45,63])};
+        assert_eq!(brush_origin(&hit,5,0,false,true),Some([3,45,63]));
+        assert_eq!(brush_origin(&hit,5,0,false,false),Some([35,45,63]));
+    }
+}
