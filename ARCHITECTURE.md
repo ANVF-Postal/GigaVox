@@ -18,3 +18,6 @@ GPU child groups are now reusable allocations; edits re-encode only the affected
 
 ## Flexible construction
 Editor brush volumes are independent of octree cell boundaries. Half-open finest-grid boxes decompose into aligned cells across roots. GPU cache preflights the entire affected root set before committing updates; the viewer restores CPU data if capacity is insufficient. Storage cells remain aligned, and static volumes remain axis-aligned. Flexible face attachment snaps tangent axes only, with normal coordinate determined by the hit surface.
+
+## Beyond the Horizon I
+Resident window spans sixteen independently generated 128 m horizontal terrain tiles, x/z [-128,384) m and y [0,256) m. CPU octree roots remain globally signed; GPU addresses are translated by (+512,0,+512) finest units and use rectangular page dimensions. Generation samples global coordinates and clips vegetation writes to its own tile, including a two-metre neighbor seed halo. This is a fixed resident window, not a streaming cache; future revisions must parameterize its origin and manage tile lifetime.
