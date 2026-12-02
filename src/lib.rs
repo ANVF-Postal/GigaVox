@@ -1,6 +1,10 @@
 //! CPU reference storage; not the final GPU representation.
 use std::collections::HashMap;
 
+pub mod volume;
+pub mod material;
+pub mod changes;
+
 pub const EDGE: usize = 32;
 pub const ROOT_LEVEL: u32 = 5;
 pub const SUBUNITS: i64 = 4;
