@@ -1,0 +1,54 @@
+@group(0) @binding(0) var<storage, read> cells: array<u32>;
+struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32> }
+@group(0) @binding(1) var<uniform> cam: Camera;
+
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    var p = array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0));
+    return vec4<f32>(p[i],0.0,1.0);
+}
+fn material(p: vec3<i32>) -> u32 {
+    if any(p < vec3<i32>(0)) || any(p >= vec3<i32>(32)) { return 0u; }
+    return cells[u32(p.x + 32*(p.y + 32*p.z))];
+}
+@fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let uv = (2.0*pos.xy-cam.viewport.xy)/cam.viewport.y;
+    let rd = normalize(cam.forward.xyz + 0.7*(uv.x*cam.right.xyz-uv.y*cam.up.xyz));
+    let ro = cam.eye.xyz;
+    var safe = rd;
+    for(var a=0u;a<3u;a++){ if abs(safe[a])<0.000001 { safe[a]=select(-0.000001,0.000001,safe[a]>=0.0); } }
+    let inv = 1.0/safe;
+    let t0 = (vec3<f32>(0.0)-ro)*inv;
+    let t1 = (vec3<f32>(32.0)-ro)*inv;
+    let lo = min(t0,t1);
+    let hi = max(t0,t1);
+    let entry = max(max(lo.x,lo.y),lo.z);
+    let exit = min(min(hi.x,hi.y),hi.z);
+    let sky = mix(vec3<f32>(0.65,0.77,0.87),vec3<f32>(0.18,0.39,0.67),clamp(rd.y,0.0,1.0));
+    if exit < max(entry,0.0) { return vec4<f32>(sky,1.0); }
+    let start = ro + safe*(max(entry,0.0)+0.0001);
+    var p = vec3<i32>(floor(start));
+    let step = vec3<i32>(sign(safe));
+    let delta = abs(inv);
+    var side = (vec3<f32>(p)+select(vec3<f32>(0.0),vec3<f32>(1.0),safe>vec3<f32>(0.0))-start)*inv;
+    var normal = vec3<f32>(0.0,1.0,0.0);
+    for(var i=0u;i<100u;i++){
+        if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(32)){break;}
+        let m = material(p);
+        if m != 0u {
+            var color = vec3<f32>(0.36,0.27,0.18);
+            if m==1u {color=vec3<f32>(0.19,0.43,0.12);}
+            if m==3u {color=vec3<f32>(0.56,0.59,0.63);}
+            if m==4u {color=vec3<f32>(0.65,0.29,0.09);}
+            let light = 0.35+0.65*max(dot(normal,normalize(vec3<f32>(0.6,1.0,0.4))),0.0);
+            return vec4<f32>(color*light,1.0);
+        }
+        var axis=0u;
+        if side.y<side[axis]{axis=1u;}
+        if side.z<side[axis]{axis=2u;}
+        p[axis]+=step[axis];
+        side[axis]+=delta[axis];
+        normal=vec3<f32>(0.0);
+        normal[axis]=-f32(step[axis]);
+    }
+    return vec4<f32>(sky,1.0);
+}
