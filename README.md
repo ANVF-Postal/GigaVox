@@ -1,5 +1,5 @@
 # GigaVox
-Experimental open-source multiresolution voxel engine. Currently a CPU storage prototype, not a graphical engine.
+Experimental open-source multiresolution voxel engine. Currently an experimental interactive GPU voxel sandbox. Gigascale prototype: 256³ bounded terrain, sparse GPU bricks, uniform-page compression and empty-region skipping.
 
 See [vision](VISION.md), [architecture](ARCHITECTURE.md), [roadmap](ROADMAP.md) and [devlog](DEVLOG.md).
 
@@ -8,6 +8,6 @@ Install Git, Rust via rustup (stable MSVC toolchain), and Visual Studio Build To
 
 ```powershell
 cargo test
-cargo run --release
+cargo run --release --bin viewer
 ```
-Expected demo: two allocated bricks, sample materials 1 and 2. No window yet. Tests cover sparse allocation/reclamation, negative coordinates and multiscale alignment. Compilation and Windows testing pending.
+Tab toggles free flight; WASD moves, Q/E descends/ascends, Shift boosts, scroll changes speed, 1–4 selects materials, left/right click removes/places, F2 toggles VSync if supported, Esc releases the mouse or exits. Space pauses orbit. `cargo run --release` still launches the CPU demo. Latest Gigascale changes await local verification. No streaming, saves, physics or true adaptive cell sizes yet.
