@@ -50,7 +50,7 @@ async fn run() {
     }}
     let mut pool=Pool::from_world(&world);
     println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); GPU node words: {}; used GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.cells.len(),pool.bytes());
-    // Bounded arena reserve; rebuild packed nodes after each edit in this prototype.
+    // Bounded arena reserve; child groups are recycled on root-local edits.
     let arena_words=(pool.cells.len()+262144).next_power_of_two();
     let grid=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Adaptive node arena"),size:(arena_words*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
@@ -73,6 +73,7 @@ async fn run() {
     let mut report = Instant::now();
     let mut frames = 0u32;
     let mut nodes=world.node_count();
+    let mut edit_bytes=0usize;
     let mut orbit = true;
     let mut angle = 0.6f32;
     let mut last = Instant::now();
@@ -168,12 +169,17 @@ async fn run() {
                                     old.push((q,world.get(q)));
                                 }}}
                                 world.set_cell(origin,brush,m);
-                                let next=Pool::from_world(&world);
-                                if next.cells.len()<=arena_words {
-                                    pool=next;
+                                let root=origin.map(|v|v.div_euclid(gigavox::EDGE as i64));
+                                if let Some(update)=pool.update_root(&world,root,arena_words) {
                                     nodes=world.node_count();
-                                    queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
-                                    queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
+                                    edit_bytes=8;
+                                    for range in update.ranges {
+                                        edit_bytes+=range.len()*4;
+                                        queue.write_buffer(&grid,(range.start*4) as u64,bytemuck::cast_slice(&pool.cells[range]));
+                                    }
+                                    for index in [update.page,update.coarse] {
+                                        queue.write_buffer(&pages,(index*4) as u64,bytemuck::bytes_of(&pool.pages[index]));
+                                    }
                                 } else {
                                     for (q,v) in old {world.set(q,v);}
                                     eprintln!("Adaptive arena capacity reached; edit rejected");
@@ -230,7 +236,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | brush {:.2} m | nodes {nodes} | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},(1u32<<brush) as f32/4.0,pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | brush {:.2} m | nodes {nodes} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},(1u32<<brush) as f32/4.0,pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
