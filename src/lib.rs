@@ -47,6 +47,11 @@ impl World {
         }
     }
 
+    /// Iterate allocated bricks, using brick coordinates, not cell coordinates.
+    pub fn bricks(&self) -> impl Iterator<Item = (Position, &[Material; CELLS])> + '_ {
+        self.bricks.iter().map(|(p, b)| (*p, b.as_ref()))
+    }
+
     pub fn brick_count(&self) -> usize {
         self.bricks.len()
     }
