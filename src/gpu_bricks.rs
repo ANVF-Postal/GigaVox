@@ -1,8 +1,9 @@
 use gigavox::World;
 const PAGE_COUNT:usize=64*32*64;
-fn indices(b:[i64;3])->Option<(usize,usize)> {
-    if !(-16..48).contains(&b[0]) || !(0..32).contains(&b[1]) || !(-16..48).contains(&b[2]) {return None;}
-    let x=(b[0]+16) as usize;let y=b[1] as usize;let z=(b[2]+16) as usize;
+fn indices_at(b:[i64;3],min:[i64;2])->Option<(usize,usize)> {
+    let b=[b[0]-min[0]*16,b[1],b[2]-min[1]*16];
+    if !(0..64).contains(&b[0]) || !(0..32).contains(&b[1]) || !(0..64).contains(&b[2]) {return None;}
+    let x=b[0] as usize;let y=b[1] as usize;let z=b[2] as usize;
     Some((x+64*(y+32*z),PAGE_COUNT+x/4+16*(y/4+8*(z/4))))
 }
 pub struct Update {pub page:usize,pub coarse:usize,pub ranges:Vec<std::ops::Range<usize>>}
@@ -12,12 +13,15 @@ pub struct Pool {
     active:usize,
     uniform:usize,
     free:Vec<usize>,
+    min:[i64;2],
 }
 impl Pool {
-    pub fn from_world(w:&World)->Self {
-        let mut p=Self{pages:vec![0;PAGE_COUNT+16*8*16],cells:vec![0],active:0,uniform:0,free:Vec::new()};
+    #[cfg(test)]
+    pub fn from_world(w:&World)->Self {Self::from_window(w,[-1,-1])}
+    pub fn from_window(w:&World,min:[i64;2])->Self {
+        let mut p=Self{pages:vec![0;PAGE_COUNT+16*8*16],cells:vec![0],active:0,uniform:0,free:Vec::new(),min};
         for b in w.roots() {
-            let Some((page,coarse))=indices(b) else {continue;};
+            let Some((page,coarse))=indices_at(b,min) else {continue;};
             let entry=w.encode_root(b,&mut p.cells);
             p.pages[page]=entry;
             if entry!=0 {
@@ -31,7 +35,7 @@ impl Pool {
     // Re-encode just one root. Reuse old child groups and previously freed groups.
     // Capacity is checked before mutating the cache, so failure is transactional.
     pub fn update_root(&mut self,w:&World,b:[i64;3],limit:usize)->Option<Update> {
-        let (page,coarse)=indices(b)?;
+        let (page,coarse)=indices_at(b,self.min)?;
         let old=self.pages[page];
         fn branch(v:u32)->bool{v!=0 && v&0x8000_0000==0}
         fn collect(v:u32,cells:&[u32],out:&mut Vec<usize>){
@@ -87,7 +91,7 @@ impl Pool {
         }
         for &b in roots {
             if !seen.insert(b){return None;}
-            let (page,_)=indices(b)?;
+            let (page,_)=indices_at(b,self.min)?;
             let old=count(self.pages[page],&self.cells);
             let mut local=Vec::new();w.encode_root(b,&mut local);
             plans.push((local.len()/8,old,b));
@@ -108,6 +112,7 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn indices(b:[i64;3])->Option<(usize,usize)>{indices_at(b,[-1,-1])}
     fn sample(p:&Pool,xyz:[usize;3])->u32 {
         let [x,y,z]=xyz;
         let mut v=p.pages[indices([(x/32) as i64,(y/32) as i64,(z/32) as i64]).unwrap().0];
