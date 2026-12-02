@@ -30,23 +30,10 @@ async fn run() {
     if let Some(format) = caps.formats.iter().copied().find(|f| f.is_srgb()) { config.format = format; }
     surface.configure(&device, &config);
     let mut world = World::default();
-    // A deterministic landscape with a valley, stone ridges and scattered trees.
-    for z in 0..256i64 { for x in 0..256i64 {
-        let (xf,zf)=(x as f32,z as f32);
-        let valley=(xf-128.0-24.0*(zf*0.035).sin()).abs();
-        let h=(14.0+valley*0.34+12.0*(xf*0.037).sin()*(zf*0.041).cos()+5.0*(xf*0.12+zf*0.07).sin()).clamp(5.0,95.0) as i64;
-        for y in 0..=h {
-            let m=if y==h && h<65 {1} else if y>=h-3 && h<65 {2} else {3};
-            world.set_cell([x*4,y*4,z*4],2,m);
-        }
-        if x>3 && x<252 && z>3 && z<252 && h>18 && h<55 && (x*73+z*137+x*z*19)%307==0 {
-            for y in h+1..=h+7 {world.set_cell([x*4,y*4,z*4],2,4);}
-            for dz in -2i64..=2 {for dx in -2i64..=2 {for dy in 5i64..=9 {
-                if dx.abs()+dz.abs()+(dy-7).abs()<=4 && world.get([(x+dx)*4,(h+dy)*4,(z+dz)*4])==0 {
-                    world.set_cell([(x+dx)*4,(h+dy)*4,(z+dz)*4],2,1);
-                }
-            }}}
-        }
+    // Sixteen independently generated 128 m regions, resident together for now.
+    for rz in -1..3 {for rx in -1..3 {
+        generate_region(&mut world,rx,rz);
+        println!("Generated region ({rx}, {rz})");
     }}
     let mut pool=Pool::from_world(&world);
     println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); GPU node words: {}; used GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.cells.len(),pool.bytes());
@@ -236,7 +223,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | brush {:.2} m | {} | nodes {nodes} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | brush {:.2} m | {} | region ({}, {}) | nodes {nodes} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
@@ -266,6 +253,44 @@ fn brush_origin(hit:&picking::Hit,brush:u32,snap:u32,aligned:bool,placing:bool)-
         }
     } else if placing{return None;}
     Some(p)
+}
+// Terrain is evaluated in global coordinates, independent of region order.
+fn terrain_height(x:i64,z:i64)->i64 {
+    let (x,z)=(x as f64,z as f64);
+    let valley=((x-128.0-24.0*(z*0.035).sin())*0.009).sin().abs();
+    (14.0+valley*48.0+12.0*(x*0.037).sin()*(z*0.041).cos()+5.0*(x*0.12+z*0.07).sin()).clamp(5.0,95.0) as i64
+}
+fn tree_at(x:i64,z:i64)->bool {
+    let h=terrain_height(x,z);
+    h>18 && h<55 && (x*73+z*137+x*z*19).rem_euclid(307)==0
+}
+fn generate_region(world:&mut World,rx:i64,rz:i64){
+    let (ox,oz)=(rx*128,rz*128);
+    for z in oz..oz+128 {for x in ox..ox+128 {
+        let h=terrain_height(x,z);
+        for y in 0..=h {
+            let m=if y==h && h<65 {1}else if y>=h-3 && h<65 {2}else{3};
+            world.set_cell([x*4,y*4,z*4],2,m);
+        }
+    }}
+    // Include trees rooted outside the region, but write only inside it.
+    // Trunks win over foliage, and terrain wins over both.
+    for z in oz-2..oz+130 {for x in ox-2..ox+130 {
+        if !tree_at(x,z){continue;}
+        let h=terrain_height(x,z);
+        for dz in -2i64..=2 {for dx in -2i64..=2 {
+            let (tx,tz)=(x+dx,z+dz);
+            if !(ox..ox+128).contains(&tx)||!(oz..oz+128).contains(&tz){continue;}
+            for dy in 5i64..=9 {
+                if dx.abs()+dz.abs()+(dy-7).abs()>4 || h+dy<=terrain_height(tx,tz){continue;}
+                let p=[tx*4,(h+dy)*4,tz*4];
+                if world.get(p)==0 {world.set_cell(p,2,1);}
+            }
+        }}
+        if (ox..ox+128).contains(&x)&&(oz..oz+128).contains(&z){
+            for y in h+1..=h+7 {world.set_cell([x*4,y*4,z*4],2,4);}
+        }
+    }}
 }
 fn direction(yaw:f32,pitch:f32)->Vec3 { Vec3::new(pitch.cos()*yaw.cos(),pitch.sin(),pitch.cos()*yaw.sin()) }
 fn capture(window:&winit::window::Window)->bool {
