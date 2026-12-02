@@ -73,3 +73,6 @@ Revised VISION, ARCHITECTURE and ROADMAP; added DESIGN_PRINCIPLES and RESEARCH; 
 
 ## Continuous integration — 2026-12-02
 Added .github/workflows/ci.yml (f230dc2) for Windows and Ubuntu stable Rust, all-target tests, doc tests and release viewer check, with warnings denied. Runs on push/PR and declares manual dispatch. Cargo.lock is not currently committed, so CI does not yet enforce locked dependency resolution. GitHub workflow-run API readable; no runs returned for initial commit at time of query, so execution not yet verified. Hosted CI does not validate GPU rendering, interaction, audio or performance. Horizon II remains the next manual validation checkpoint; Matter Framework implementation not started.
+
+## Beyond the Horizon II final validation — user report
+All ten checks passed: compilation and tests, streaming during flight, kilometre-scale exploration, signed coordinates, no visible seams or major corruption, editing after streaming, preservation of construction and excavation after unloading and returning, F4 control, and reasonably bounded memory during exploration. Noticeable stutter during region load/unload remains a known performance issue; likely synchronous integration/cache rebuild/upload, not yet profiled. Preserve this validated baseline for Matter Framework work. Session persistence only; disk saves remain planned.
