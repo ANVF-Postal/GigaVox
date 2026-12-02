@@ -32,7 +32,7 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     let uv = (2.0*pos.xy-cam.viewport.xy)/cam.viewport.y;
     let rd = normalize(cam.forward.xyz + 0.7*(uv.x*cam.right.xyz-uv.y*cam.up.xyz));
     // Translate the signed resident window to nonnegative shader-local coordinates.
-    let offset=vec3<f32>(512.0,0.0,512.0);
+    let offset=vec3<f32>(cam.eye.w,0.0,cam.forward.w);
     let extent=vec3<f32>(2048.0,1024.0,2048.0);
     let ro = cam.eye.xyz+offset;
     var safe = rd;
