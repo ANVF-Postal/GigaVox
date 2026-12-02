@@ -8,13 +8,21 @@ struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: 
     return vec4<f32>(p[i],0.0,1.0);
 }
 fn page_at(p: vec3<i32>) -> u32 {
-    let b = p / 8;
+    let b = p / 32;
     return pages[u32(b.x + 32*(b.y + 32*b.z))];
 }
-fn material(p: vec3<i32>, page: u32) -> u32 {
-    if (page & 0x80000000u) != 0u { return page & 0xffffu; }
-    let v = p % 8;
-    return cells[(page-1u)*512u+u32(v.x+8*(v.y+8*v.z))];
+// Return material and the edge of the terminal cell in finest units.
+fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
+    var v=page;
+    var level=5u;
+    loop {
+        if v==0u || (v&0x80000000u)!=0u || level==0u {break;}
+        level-=1u;
+        let q=vec3<u32>(p)>>vec3<u32>(level);
+        let i=(q.x&1u)|((q.y&1u)<<1u)|((q.z&1u)<<2u);
+        v=cells[v-1u+i];
+    }
+    return vec2<u32>(v&0xffffu,1u<<level);
 }
 @fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cross = abs(pos.xy-cam.viewport.xy*0.5);
@@ -28,7 +36,7 @@ fn material(p: vec3<i32>, page: u32) -> u32 {
     for(var a=0u;a<3u;a++){ if abs(safe[a])<0.000001 { safe[a]=select(-0.000001,0.000001,safe[a]>=0.0); } }
     let inv = 1.0/safe;
     let t0 = (vec3<f32>(0.0)-ro)*inv;
-    let t1 = (vec3<f32>(256.0)-ro)*inv;
+    let t1 = (vec3<f32>(1024.0)-ro)*inv;
     let lo = min(t0,t1);
     let hi = max(t0,t1);
     let entry = max(max(lo.x,lo.y),lo.z);
@@ -42,24 +50,25 @@ fn material(p: vec3<i32>, page: u32) -> u32 {
     if lo.y > lo[entry_axis] { entry_axis=1u; }
     if lo.z > lo[entry_axis] { entry_axis=2u; }
     if entry >= 0.0 {
-        start[entry_axis] = select(256.0,0.0,safe[entry_axis]>0.0);
+        start[entry_axis] = select(1024.0,0.0,safe[entry_axis]>0.0);
     }
     var p = vec3<i32>(select(ceil(start)-vec3<f32>(1.0),floor(start),safe>vec3<f32>(0.0)));
     // Clamp only after a successful slab intersection.
-    if entry >= 0.0 { p=clamp(p,vec3<i32>(0),vec3<i32>(255)); }
+    if entry >= 0.0 { p=clamp(p,vec3<i32>(0),vec3<i32>(1023)); }
     let step = vec3<i32>(sign(safe));
     let delta = abs(inv);
     var side = (vec3<f32>(p)+select(vec3<f32>(0.0),vec3<f32>(1.0),safe>vec3<f32>(0.0))-start)*inv;
     var normal = vec3<f32>(0.0,1.0,0.0);
     if entry >= 0.0 { normal=vec3<f32>(0.0); normal[entry_axis]=-f32(step[entry_axis]); }
-    for(var i=0u;i<800u;i++){
-        if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(256)){break;}
-        let region = p / 32;
+    for(var i=0u;i<3100u;i++){
+        if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(1024)){break;}
+        let region = p / 128;
         let empty_region = pages[32768u + u32(region.x + 8*(region.y + 8*region.z))] == 0u;
         let page = page_at(p);
-        if cam.viewport.w < 0.5 && (empty_region || page == 0u) {
+        let sampled=sample_cell(p,page);
+        if cam.viewport.w < 0.5 && sampled.x == 0u && (empty_region || sampled.y>1u) {
             // Advance to the next brick boundary. Reconstruct cell DDA there.
-            let span = select(8,32,empty_region);
+            let span = select(i32(sampled.y),128,empty_region);
             let b = p / span;
             let edge = vec3<f32>(b*span)+select(vec3<f32>(0.0),vec3<f32>(f32(span)),safe>vec3<f32>(0.0));
             let boundary = (edge-start)*inv;
@@ -67,8 +76,8 @@ fn material(p: vec3<i32>, page: u32) -> u32 {
             if boundary.y<boundary[axis]{axis=1u;}
             if boundary.z<boundary[axis]{axis=2u;}
             let t=boundary[axis];
-            let q=start+safe*(t+0.0002);
-            var next=vec3<i32>(floor(q));
+            let q=start+safe*t;
+            var next=vec3<i32>(select(ceil(q)-vec3<f32>(1.0),floor(q),safe>vec3<f32>(0.0)));
             // Force progress on the crossed axis, even at floating-point boundaries.
             next[axis]=select(b[axis]*span-1,(b[axis]+1)*span,step[axis]>0);
             p=next;
@@ -77,8 +86,7 @@ fn material(p: vec3<i32>, page: u32) -> u32 {
             normal[axis]=-f32(step[axis]);
             continue;
         }
-        var m = 0u;
-        if page != 0u { m = material(p,page); }
+        let m=sampled.x;
         if m != 0u {
             var color = vec3<f32>(0.36,0.27,0.18);
             if m==1u {color=vec3<f32>(0.19,0.43,0.12);}
