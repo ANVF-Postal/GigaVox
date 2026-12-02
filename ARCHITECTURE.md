@@ -12,3 +12,6 @@ Supersedes dense CPU brick storage: signed-coordinate sparse 8³ root map contai
 
 ## Adaptive Matter II
 Four finest-grid units per metre; 32³ finest cells per sparse root (8 m physical edge), levels 0–5. GPU root pages now reference packed octree children rather than dense mixed bricks. Child groups contain eight u32 words; zero air, high bit material leaf, otherwise one-based child group index. Coarse occupancy regions remain 32 m. GPU traversal can skip adaptive empty leaves. Full arena rebuilt after edits as a provisional correctness baseline; fixed reserve and rollback protect CPU/GPU agreement. CPU picking is fine-grid reference DDA. Physical world remains bounded at 256 m per axis.
+
+## Adaptive Matter III
+GPU child groups are now reusable allocations; edits re-encode only the affected 8 m root, reclaim old groups, remap local pointers and upload modified ranges plus two page words. Capacity preflight leaves the cache unchanged on rejection; CPU rollback remains in the viewer. Arena high-water size does not shrink when groups are freed. This supersedes the full-rebuild edit path. World bounds and shader format unchanged.
