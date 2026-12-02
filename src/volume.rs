@@ -155,8 +155,10 @@ pub fn extract(src: &impl ReadVolume, b: Bounds, byte_budget: usize) -> Result<D
     Ok(dst)
 }
 
-/// Paste exact material samples, including air. Validate entire destination and
+/// Paste exact material samples, including air. Validate destination bounds and
 /// lattice before changing anything. X runs reduce repeated sparse-tree edits.
+/// Built-in destinations cannot reject an in-bounds run; external implementations
+/// may reject later runs, so this is not a generic multi-operation transaction.
 pub fn paste(src: &DenseVolume, dst: &mut impl EditVolume) -> Result<(), VolumeError> {
     let s = src.descriptor();
     let d = dst.descriptor();
