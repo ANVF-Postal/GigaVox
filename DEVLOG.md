@@ -10,3 +10,6 @@ Windows 11 / RTX 5090: compilation, adapter detection, window, terrain, stone st
 
 ## Interactive viewer
 Added Tab-toggle free flight, raw mouse look, WASD/E/Q, Shift boost, scroll speed, material keys 1–4, crosshair and selected voxel tint. Left removes; right places in preceding empty cell. CPU DDA picking tests added; edits update authoritative sparse CPU world and upload only one 4-byte GPU cell. Existing orbit mode retained. Prototype limited to 32^3, no collisions or persistence. Compilation and Windows mouse capture testing pending.
+
+## Interactive sandbox validation — user report
+All 16 checks passed: compilation and unit tests, orbit, free flight, mouse look, WASD, vertical movement, boost, scroll speed, crosshair, selection tint, removal, placement, all materials, Escape capture release, Alt-Tab and resize. Reported 180 FPS at 1920x1017 on RTX 5090. No issues reported. FPS may be presentation-limited; this is not a GPU timing benchmark. Next: sparse GPU brick representation and hierarchical traversal.
