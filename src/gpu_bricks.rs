@@ -73,6 +73,32 @@ impl Pool {
         }
         Some(Update{page,coarse,ranges})
     }
+    /// Preflight all roots, including intermediate allocation order, before any mutation.
+    pub fn update_roots(&mut self,w:&World,roots:&[[i64;3]],limit:usize)->Option<Vec<Update>> {
+        let mut available=self.free.len()+limit.saturating_sub(self.cells.len())/8;
+        let mut plans=Vec::new();
+        let mut seen=std::collections::HashSet::new();
+        fn count(v:u32,cells:&[u32])->usize {
+            if v==0 || v&0x8000_0000!=0{return 0;}
+            let i=v as usize-1;
+            1+cells[i..i+8].iter().map(|&c|count(c,cells)).sum::<usize>()
+        }
+        for &b in roots {
+            if !b.iter().all(|&v|(0..32).contains(&v)) || !seen.insert(b){return None;}
+            let [x,y,z]=b.map(|v|v as usize);
+            let old=count(self.pages[x+32*(y+32*z)],&self.cells);
+            let mut local=Vec::new();w.encode_root(b,&mut local);
+            plans.push((local.len()/8,old,b));
+        }
+        // Reclaim shrinking roots first, then allocate growing roots.
+        plans.sort_by_key(|&(new,old,_)|new as i64-old as i64);
+        for &(new,old,_) in &plans {
+            available+=old;
+            if new>available{return None;}
+            available-=new;
+        }
+        Some(plans.into_iter().map(|(_,_,b)|self.update_root(w,b,limit).expect("preflight verified")).collect())
+    }
     pub fn active(&self)->usize{self.active}
     pub fn uniform(&self)->usize{self.uniform}
     pub fn bytes(&self)->usize{(self.pages.len()+self.cells.len())*4}
@@ -112,6 +138,22 @@ mod tests {
         assert_eq!(p.cells.len(),high);
         assert_eq!(sample(&p,[39,9,11]),0);
         assert_eq!(sample(&p,[7,9,11]),3);
+    }
+    #[test] fn multi_root_box_atomic_capacity(){
+        let mut w=World::default();let mut p=Pool::from_world(&w);
+        let roots=w.fill_box([16,16,16],[48,48,48],3);
+        assert_eq!(roots.len(),8);
+        assert!(p.update_roots(&w,&roots,1).is_none());
+        assert_eq!(p.active(),0);
+        assert!(p.pages.iter().all(|&v|v==0));
+        p.update_roots(&w,&roots,1024).unwrap();
+        assert_eq!(p.active(),8);
+        for z in 15..49 {for y in 15..49 {for x in 15..49 {
+            assert_eq!(sample(&p,[x,y,z]),u32::from(w.get([x as i64,y as i64,z as i64])));
+        }}}
+        w.fill_box([16,16,16],[48,48,48],0);
+        p.update_roots(&w,&roots,1024).unwrap();
+        assert_eq!(p.active(),0);
     }
     #[test] fn micro_edit_matches_gpu_tree(){
         let mut w=World::default();
