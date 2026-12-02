@@ -9,7 +9,7 @@ struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: 
 }
 fn page_at(p: vec3<i32>) -> u32 {
     let b = p / 32;
-    return pages[u32(b.x + 32*(b.y + 32*b.z))];
+    return pages[u32(b.x + 64*(b.y + 32*b.z))];
 }
 // Return material and the edge of the terminal cell in finest units.
 fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
@@ -31,12 +31,15 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     }
     let uv = (2.0*pos.xy-cam.viewport.xy)/cam.viewport.y;
     let rd = normalize(cam.forward.xyz + 0.7*(uv.x*cam.right.xyz-uv.y*cam.up.xyz));
-    let ro = cam.eye.xyz;
+    // Translate the signed resident window to nonnegative shader-local coordinates.
+    let offset=vec3<f32>(512.0,0.0,512.0);
+    let extent=vec3<f32>(2048.0,1024.0,2048.0);
+    let ro = cam.eye.xyz+offset;
     var safe = rd;
     for(var a=0u;a<3u;a++){ if abs(safe[a])<0.000001 { safe[a]=select(-0.000001,0.000001,safe[a]>=0.0); } }
     let inv = 1.0/safe;
     let t0 = (vec3<f32>(0.0)-ro)*inv;
-    let t1 = (vec3<f32>(1024.0)-ro)*inv;
+    let t1 = (extent-ro)*inv;
     let lo = min(t0,t1);
     let hi = max(t0,t1);
     let entry = max(max(lo.x,lo.y),lo.z);
@@ -50,20 +53,20 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     if lo.y > lo[entry_axis] { entry_axis=1u; }
     if lo.z > lo[entry_axis] { entry_axis=2u; }
     if entry >= 0.0 {
-        start[entry_axis] = select(1024.0,0.0,safe[entry_axis]>0.0);
+        start[entry_axis] = select(extent[entry_axis],0.0,safe[entry_axis]>0.0);
     }
     var p = vec3<i32>(select(ceil(start)-vec3<f32>(1.0),floor(start),safe>vec3<f32>(0.0)));
     // Clamp only after a successful slab intersection.
-    if entry >= 0.0 { p=clamp(p,vec3<i32>(0),vec3<i32>(1023)); }
+    if entry >= 0.0 { p=clamp(p,vec3<i32>(0),vec3<i32>(extent)-vec3<i32>(1)); }
     let step = vec3<i32>(sign(safe));
     let delta = abs(inv);
     var side = (vec3<f32>(p)+select(vec3<f32>(0.0),vec3<f32>(1.0),safe>vec3<f32>(0.0))-start)*inv;
     var normal = vec3<f32>(0.0,1.0,0.0);
     if entry >= 0.0 { normal=vec3<f32>(0.0); normal[entry_axis]=-f32(step[entry_axis]); }
-    for(var i=0u;i<3100u;i++){
-        if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(1024)){break;}
+    for(var i=0u;i<5200u;i++){
+        if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(extent)){break;}
         let region = p / 128;
-        let empty_region = pages[32768u + u32(region.x + 8*(region.y + 8*region.z))] == 0u;
+        let empty_region = pages[131072u + u32(region.x + 16*(region.y + 8*region.z))] == 0u;
         let page = page_at(p);
         let sampled=sample_cell(p,page);
         if cam.viewport.w < 0.5 && sampled.x == 0u && (empty_region || sampled.y>1u) {
@@ -93,7 +96,7 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
             if m==3u {color=vec3<f32>(0.56,0.59,0.63);}
             if m==4u {color=vec3<f32>(0.65,0.29,0.09);}
             let light = 0.35+0.65*max(dot(normal,normalize(vec3<f32>(0.6,1.0,0.4))),0.0);
-            if cam.selection.w > 0.5 && all(p >= vec3<i32>(cam.selection.xyz)) && all(p < vec3<i32>(cam.selection.xyz)+vec3<i32>(i32(cam.selection.w))) {
+            if cam.selection.w > 0.5 && all(p >= vec3<i32>(cam.selection.xyz+offset)) && all(p < vec3<i32>(cam.selection.xyz+offset)+vec3<i32>(i32(cam.selection.w))) {
                 color = mix(color,vec3<f32>(1.0,0.85,0.2),0.45);
             }
             return vec4<f32>(color*light,1.0);
