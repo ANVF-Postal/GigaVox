@@ -9,9 +9,10 @@ struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: 
 }
 fn page_at(p: vec3<i32>) -> u32 {
     let b = p / 8;
-    return pages[u32(b.x + 16*(b.y + 16*b.z))];
+    return pages[u32(b.x + 32*(b.y + 32*b.z))];
 }
 fn material(p: vec3<i32>, page: u32) -> u32 {
+    if (page & 0x80000000u) != 0u { return page & 0xffffu; }
     let v = p % 8;
     return cells[(page-1u)*512u+u32(v.x+8*(v.y+8*v.z))];
 }
@@ -27,7 +28,7 @@ fn material(p: vec3<i32>, page: u32) -> u32 {
     for(var a=0u;a<3u;a++){ if abs(safe[a])<0.000001 { safe[a]=select(-0.000001,0.000001,safe[a]>=0.0); } }
     let inv = 1.0/safe;
     let t0 = (vec3<f32>(0.0)-ro)*inv;
-    let t1 = (vec3<f32>(128.0)-ro)*inv;
+    let t1 = (vec3<f32>(256.0)-ro)*inv;
     let lo = min(t0,t1);
     let hi = max(t0,t1);
     let entry = max(max(lo.x,lo.y),lo.z);
@@ -40,13 +41,16 @@ fn material(p: vec3<i32>, page: u32) -> u32 {
     let delta = abs(inv);
     var side = (vec3<f32>(p)+select(vec3<f32>(0.0),vec3<f32>(1.0),safe>vec3<f32>(0.0))-start)*inv;
     var normal = vec3<f32>(0.0,1.0,0.0);
-    for(var i=0u;i<400u;i++){
-        if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(128)){break;}
+    for(var i=0u;i<800u;i++){
+        if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(256)){break;}
+        let region = p / 32;
+        let empty_region = pages[32768u + u32(region.x + 8*(region.y + 8*region.z))] == 0u;
         let page = page_at(p);
-        if page == 0u {
+        if empty_region || page == 0u {
             // Advance to the next brick boundary. Reconstruct cell DDA there.
-            let b = p / 8;
-            let edge = vec3<f32>(b*8)+select(vec3<f32>(0.0),vec3<f32>(8.0),safe>vec3<f32>(0.0));
+            let span = select(8,32,empty_region);
+            let b = p / span;
+            let edge = vec3<f32>(b*span)+select(vec3<f32>(0.0),vec3<f32>(f32(span)),safe>vec3<f32>(0.0));
             let boundary = (edge-start)*inv;
             var axis=0u;
             if boundary.y<boundary[axis]{axis=1u;}
@@ -55,7 +59,7 @@ fn material(p: vec3<i32>, page: u32) -> u32 {
             let q=start+safe*(t+0.0002);
             var next=vec3<i32>(floor(q));
             // Force progress on the crossed axis, even at floating-point boundaries.
-            next[axis]=select(b[axis]*8-1,(b[axis]+1)*8,step[axis]>0);
+            next[axis]=select(b[axis]*span-1,(b[axis]+1)*span,step[axis]>0);
             p=next;
             side=(vec3<f32>(p)+select(vec3<f32>(0.0),vec3<f32>(1.0),safe>vec3<f32>(0.0))-start)*inv;
             normal=vec3<f32>(0.0);
