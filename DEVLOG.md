@@ -34,3 +34,6 @@ User confirms outer-edge issue fixed. CPU world now stores sparse 8³ roots as o
 
 ## Adaptive Matter I validation — user report
 All 12 checks passed, including compilation and unit tests, landscape, world boundary, brush sizes, selection, coarse/fine removal and placement, node merging, non-overwriting placement, camera and visual correctness. User reported dead_code warning for Pool::edit wrapper used only by tests. Removed wrapper and migrated tests to edit_cell(..., 0, ...); cleanup build awaits verification. Next: finer geometry and region-local GPU addressing.
+
+## Adaptive Matter II — quarter-metre geometry
+Finest coordinate grid now four units per metre. Existing 256 m landscape is generated at level 2 (one metre) and roots remain eight metres wide, with six adaptive levels. GPU nodes encoded as contiguous groups of eight child words, leaf high bit and material ID, zero air. Shader traverses the adaptive hierarchy and skips empty leaves; CPU picking uses finest-grid DDA. Z/X selects 0.25, 0.5, 1, 2, 4, 8 m; default 1 m. Current implementation rebuilds and uploads packed GPU arena on edits, with bounded reserve and rollback if full. This is intentionally temporary; incremental allocation is next. Tests and GPU execution pending; warning cleanup not separately verified. No streaming or automatic render LOD yet.
