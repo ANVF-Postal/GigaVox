@@ -15,3 +15,5 @@ Tab toggles free flight; WASD moves, Q/E descends/ascends, Shift boosts, scroll 
 Adaptive Matter I controls: Z/X decrease/increase aligned edit cell size (1, 2, 4, 8 finest units). Coarse removal replaces the selected aligned cube; placement adds an adjacent aligned cube only if entirely empty. F3 toggles reference traversal. This update awaits local testing.
 
 Adaptive Matter II supersedes the previous brush scale: Z/X selects 0.25–8 m, starting at 1 m. The landscape keeps its physical size. Scroll down to slow flight for precision sculpting. GPU traversal now samples adaptive octree leaves. This prototype rebuilds the GPU arena after edits and awaits Windows validation.
+
+Adaptive Matter III: title bar `edit N B` reports the raw GPU payload of the last successful edit. The GPU cache now updates only the affected root, with reusable node groups. Controls unchanged; Windows testing pending.
