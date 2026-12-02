@@ -15,3 +15,6 @@ Four finest-grid units per metre; 32³ finest cells per sparse root (8 m physica
 
 ## Adaptive Matter III
 GPU child groups are now reusable allocations; edits re-encode only the affected 8 m root, reclaim old groups, remap local pointers and upload modified ranges plus two page words. Capacity preflight leaves the cache unchanged on rejection; CPU rollback remains in the viewer. Arena high-water size does not shrink when groups are freed. This supersedes the full-rebuild edit path. World bounds and shader format unchanged.
+
+## Flexible construction
+Editor brush volumes are independent of octree cell boundaries. Half-open finest-grid boxes decompose into aligned cells across roots. GPU cache preflights the entire affected root set before committing updates; the viewer restores CPU data if capacity is insufficient. Storage cells remain aligned, and static volumes remain axis-aligned. Flexible face attachment snaps tangent axes only, with normal coordinate determined by the hit surface.
