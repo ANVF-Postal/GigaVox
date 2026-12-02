@@ -9,3 +9,6 @@ Rust, Cargo; planned wgpu/WGSL compute renderer with Windows first, portable bac
 
 ## Adaptive Matter I
 Supersedes dense CPU brick storage: signed-coordinate sparse 8³ root map containing octrees with uniform material leaves at levels 0–3. Fine edits split and identical sibling leaves merge; coarse edits replace aligned subtrees. Existing GPU cache still uses uniform pages and dense mixed payloads, expanded from CPU roots at initialization. CPU node count is structural, not actual memory use; pointer-heavy octrees may cost more for highly fragmented data. Root size and supported finest resolution are temporary. Geometry edit scale is distinct from render LOD.
+
+## Adaptive Matter II
+Four finest-grid units per metre; 32³ finest cells per sparse root (8 m physical edge), levels 0–5. GPU root pages now reference packed octree children rather than dense mixed bricks. Child groups contain eight u32 words; zero air, high bit material leaf, otherwise one-based child group index. Coarse occupancy regions remain 32 m. GPU traversal can skip adaptive empty leaves. Full arena rebuilt after edits as a provisional correctness baseline; fixed reserve and rollback protect CPU/GPU agreement. CPU picking is fine-grid reference DDA. Physical world remains bounded at 256 m per axis.
