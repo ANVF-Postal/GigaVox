@@ -82,8 +82,9 @@ async fn run() {
     let mut speed = 24.0f32;
     let mut material = 3u16;
     let mut vsync=true;
+    let mut reference=false;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); Esc: release mouse or exit");
+    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -116,6 +117,7 @@ async fn run() {
                                     config.present_mode=if vsync {wgpu::PresentMode::Fifo}else{wgpu::PresentMode::Immediate};
                                     surface.configure(&device,&config);
                                 },
+                                KeyCode::F3 => { reference=!reference; println!("Traversal: {}",if reference {"per-cell reference"} else {"hierarchical"}); },
                                 KeyCode::Digit1 => material=1,
                                 KeyCode::Digit2 => material=2,
                                 KeyCode::Digit3 => material=3,
@@ -182,7 +184,7 @@ async fn run() {
                     let up=right.cross(forward);
                     let selected=if free {picking::pick(&world,eye,forward,512.0)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|[h.cell[0] as f32,h.cell[1] as f32,h.cell[2] as f32,1.0]);
-                    let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},0.0],eye.extend(0.0).to_array(),forward.extend(0.0).to_array(),right.extend(0.0).to_array(),up.extend(0.0).to_array(),selection];
+                    let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],eye.extend(0.0).to_array(),forward.extend(0.0).to_array(),right.extend(0.0).to_array(),up.extend(0.0).to_array(),selection];
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
                     let frame=match surface.get_current_texture() {
                         Ok(f)=>f,
@@ -199,7 +201,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | speed {speed:.1} | {} bricks ({} uniform) | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
