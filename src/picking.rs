@@ -78,7 +78,7 @@ mod tests {
         let mut w=World::default();w.set([1535,10,100],3);
         let origin=Vec3::new(1536.01,10.5,0.5);
         let d=Vec3::new(-0.0001,0.0,1.0);
-        assert_eq!(pick(&w,origin,d,120.0).unwrap().cell,[1023,10,100]);
+        assert_eq!(pick(&w,origin,d,120.0).unwrap().cell,[1535,10,100]);
     }
     #[test] fn negative_direction_and_inside() {
         let mut w=World::default();w.set([5,5,5],1);
