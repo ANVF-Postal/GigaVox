@@ -85,7 +85,7 @@ fn material(p: vec3<i32>, page: u32) -> u32 {
             if m==3u {color=vec3<f32>(0.56,0.59,0.63);}
             if m==4u {color=vec3<f32>(0.65,0.29,0.09);}
             let light = 0.35+0.65*max(dot(normal,normalize(vec3<f32>(0.6,1.0,0.4))),0.0);
-            if cam.selection.w > 0.5 && all(p == vec3<i32>(cam.selection.xyz)) {
+            if cam.selection.w > 0.5 && all(p >= vec3<i32>(cam.selection.xyz)) && all(p < vec3<i32>(cam.selection.xyz)+vec3<i32>(i32(cam.selection.w))) {
                 color = mix(color,vec3<f32>(1.0,0.85,0.2),0.45);
             }
             return vec4<f32>(color*light,1.0);
