@@ -55,3 +55,6 @@ G toggles aligned/flexible mode (aligned default). C/V adjust tangential snap in
 
 ## Creative Freedom validation — user report
 All 12 checks passed: warning-free compilation, unit tests, aligned editing, G mode switch, C/V snapping, off-grid large cube placement, cross-root placement/removal, fine carving, non-overwriting placement, surrounding terrain integrity and world boundaries. No additional observations or bugs reported. Flexible cross-root construction is validated on the user's build. Next: independent world regions, continuous terrain generation and streaming; retain flexible editing across storage boundaries.
+
+## Beyond the Horizon I — resident regions
+Expanded resident terrain from 256 m square to 512 m square, sixteen 128 m horizontal regions indexed -1..2, x/z world bounds [-128,384) m, y [0,256) m. Signed CPU coordinates map to nonnegative GPU window coordinates; page dimensions 64×32×64 roots and 16×8×16 coarse counts. Global terrain function and clipped tree contributions from neighboring seeds avoid generator seams and order dependence. Existing cross-root transactions retained; title displays camera region. Tests added for signed cache addressing and adjacent region generation order. All regions generated synchronously at launch; no dynamic streaming, persistence or LOD yet. Build/visual validation pending.
