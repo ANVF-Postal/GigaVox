@@ -16,45 +16,86 @@ pub fn cell_origin(p: Position, level: u32) -> Option<Position> {
     Some(p.map(|v| v.div_euclid(edge) * edge))
 }
 
-#[derive(Default)]
-pub struct World {
-    bricks: HashMap<Position, Box<[Material; CELLS]>>,
+// Sparse independently addressed 8³ roots. Each root is an adaptive octree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Node {
+    Leaf(Material),
+    Branch(Box<[Node; 8]>),
 }
-
-fn address(p: Position) -> (Position, usize) {
-    let brick = p.map(|v| v.div_euclid(EDGE as i64));
-    let [x, y, z] = p.map(|v| v.rem_euclid(EDGE as i64) as usize);
-    (brick, x + EDGE * (y + EDGE * z))
-}
-
-impl World {
-    pub fn get(&self, p: Position) -> Material {
-        let (key, i) = address(p);
-        self.bricks.get(&key).map_or(AIR, |b| b[i])
-    }
-
-    pub fn set(&mut self, p: Position, material: Material) {
-        let (key, i) = address(p);
-        if material == AIR {
-            if let Some(b) = self.bricks.get_mut(&key) {
-                b[i] = AIR;
-                if b.iter().all(|&v| v == AIR) {
-                    self.bricks.remove(&key);
-                }
-            }
-        } else {
-            self.bricks.entry(key).or_insert_with(|| Box::new([AIR; CELLS]))[i] = material;
+impl Node {
+    fn get(&self, p: Position, level: u32) -> Material {
+        match self {
+            Self::Leaf(m) => *m,
+            Self::Branch(children) => children[child_index(p, level)].get(p, level-1),
         }
     }
-
-    /// Iterate allocated bricks, using brick coordinates, not cell coordinates.
-    pub fn bricks(&self) -> impl Iterator<Item = (Position, &[Material; CELLS])> + '_ {
-        self.bricks.iter().map(|(p, b)| (*p, b.as_ref()))
+    fn set(&mut self, p: Position, level: u32, target: u32, material: Material) {
+        if level == target { *self=Self::Leaf(material); return; }
+        if let Self::Leaf(m)=self {
+            if *m==material {return;}
+            let old=*m;
+            *self=Self::Branch(Box::new(std::array::from_fn(|_|Self::Leaf(old))));
+        }
+        if let Self::Branch(children)=self {
+            children[child_index(p,level)].set(p,level-1,target,material);
+            if let Self::Leaf(m)=children[0] {
+                if children.iter().all(|n|matches!(n,Self::Leaf(v) if *v==m)) {
+                    *self=Self::Leaf(m);
+                }
+            }
+        }
     }
-
-    pub fn brick_count(&self) -> usize {
-        self.bricks.len()
+    fn leaf_level(&self,p:Position,level:u32)->u32 {
+        match self {
+            Self::Leaf(_)=>level,
+            Self::Branch(c)=>c[child_index(p,level)].leaf_level(p,level-1),
+        }
     }
+    fn nodes(&self)->usize {
+        match self {Self::Leaf(_)=>1,Self::Branch(c)=>1+c.iter().map(Self::nodes).sum::<usize>()}
+    }
+}
+fn child_index(p:Position,level:u32)->usize {
+    let bit=level-1;
+    ((p[0]>>bit)&1) as usize | (((p[1]>>bit)&1) as usize)<<1 | (((p[2]>>bit)&1) as usize)<<2
+}
+#[derive(Default)]
+pub struct World {
+    bricks: HashMap<Position, Node>,
+}
+fn root(p:Position)->Position {p.map(|v|v.div_euclid(EDGE as i64))}
+impl World {
+    pub fn get(&self,p:Position)->Material {
+        self.bricks.get(&root(p)).map_or(AIR,|n|n.get(p,3))
+    }
+    pub fn set(&mut self,p:Position,material:Material) {self.set_cell(p,0,material);}
+    /// Replace the aligned cube containing p. Levels 0..=3 are supported.
+    /// Returns false for unsupported levels; does not modify the world.
+    pub fn set_cell(&mut self,p:Position,level:u32,material:Material)->bool {
+        if level>3{return false;}
+        let key=root(p);
+        let node=self.bricks.entry(key).or_insert(Node::Leaf(AIR));
+        node.set(p,3,level,material);
+        if matches!(node,Node::Leaf(AIR)){self.bricks.remove(&key);}
+        true
+    }
+    pub fn leaf_level(&self,p:Position)->u32 {
+        self.bricks.get(&root(p)).map_or(3,|n|n.leaf_level(p,3))
+    }
+    pub fn node_count(&self)->usize {self.bricks.values().map(Node::nodes).sum()}
+    /// Expand a single root for the legacy GPU brick cache.
+    pub fn brick(&self,b:Position)->[Material;CELLS] {
+        let Some(n)=self.bricks.get(&b) else {return [AIR;CELLS];};
+        if let Node::Leaf(m)=n{return [*m;CELLS];}
+        std::array::from_fn(|i| {
+            let p=[(i%8) as i64,((i/8)%8) as i64,(i/64) as i64];
+            n.get(p,3)
+        })
+    }
+    pub fn bricks(&self)->impl Iterator<Item=(Position,[Material;CELLS])>+'_ {
+        self.bricks.keys().copied().map(|b|(b,self.brick(b)))
+    }
+    pub fn brick_count(&self)->usize {self.bricks.len()}
 }
 
 #[cfg(test)]
@@ -88,6 +129,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn adaptive_split_merge_and_negative_roots() {
+        let mut w=World::default();
+        assert!(w.set_cell([-1,-1,-1],3,7));
+        assert_eq!(w.node_count(),1);
+        assert_eq!(w.get([-8,-8,-8]),7);
+        assert_eq!(w.get([0,-1,-1]),AIR);
+        w.set_cell([-1,-1,-1],1,0);
+        assert_eq!(w.leaf_level([-2,-2,-2]),1);
+        assert_eq!(w.get([-3,-2,-2]),7);
+        assert_eq!(w.node_count(),17);
+        w.set_cell([-1,-1,-1],1,7);
+        assert_eq!(w.node_count(),1);
+        assert_eq!(w.leaf_level([-1,-1,-1]),3);
+        assert!(!w.set_cell([0;3],4,1));
+    }
     #[test]
     fn multiscale_alignment() {
         assert_eq!(cell_origin([-1, 7, 8], 3), Some([-8, 0, 8]));
