@@ -1,12 +1,76 @@
-# Roadmap
-1. First Light: Rust core and tests; GPU window, CPU reference traversal, GPU traversal, camera, lighting, editing, telemetry, release.
-2. Gigascale: larger procedural worlds, hierarchical storage and compression, true adaptive cell sizes, region-local addressing and LOD. Integrate lightweight diagnostics; defer comprehensive benchmarks until representative worlds exist.
-3. Beyond the Horizon: procedural generation, streaming, persistent edits.
-4. Creator: sandbox/editor, bulk operations, brush sizes, materials, imports.
-5. Matter in Motion: rigid bodies, destruction, debris.
-6. Living Worlds: fluids and granular simulation.
-7. Acoustic Reality: HRTF, dynamic acoustics, sound events.
-8. Visual Evolution: improved lighting and optional smoothing.
-9. Beyond Rigid: deformation, scripting and extensions.
-10. Shared Worlds: networking experiments.
-Order is provisional; basic audio and lighting can arrive earlier. No performance guarantees until measured.
+# GigaVox roadmap
+
+Status: proposed dependency-driven roadmap, 2026-12-02. Order is flexible where dependencies allow. Each milestone should deliver a runnable slice, regression tests and an explicit acceptance gate. See VISION.md, ARCHITECTURE.md, DESIGN_PRINCIPLES.md and RESEARCH.md.
+
+## 0. Stabilize the baseline — immediate
+- First Light, Gigascale, Adaptive Matter I–III, Creative Freedom, Horizon I and Dynamic Arena have user validation in DEVLOG.md.
+- Horizon II is committed, not yet compiled or runtime-tested by the user. Verify moving-window rendering, negative coordinates, edit replay and memory behavior before layering disruptive changes onto it.
+- Track streaming integration hitches and tight-arena editing stutter; profile before optimizing. Add focused diagnostics for failures rather than broad repetitive benchmark exercises.
+- Preserve the validated reference path; keep experimental work isolated until its tests pass.
+
+Gate: warning-free build, unit tests, exploration/return test with construction and excavation, no known geometry corruption. Record any remaining performance limitations.
+
+## 1. Matter Framework I — next implementation
+Small concrete interfaces, not an all-purpose abstract framework.
+- Define explicit volume descriptors (bounds, resolution, coordinate frame, supported channels), read access and bounded edit operations.
+- Adapt existing World as authoritative material/occupancy storage; do not rewrite renderer or change physical units yet.
+- Introduce material definitions with stable IDs, air semantics and optional defaults for visual/physical properties.
+- Define dirty regions and revisioned change batches; keep CPU edit transactions atomic and GPU cache derivation explicit.
+- Implement a bounded dense working volume and exact conversion in both directions for material/occupancy, including negative origins and air.
+- Keep existing viewer operational. No new dependencies unless justified.
+
+Gate: existing tests plus equivalence of dense and adaptive samples, round-trip conversion, cross-boundary edits, invalid bounds rejection, and no loss of authoritative geometry. Demonstrate two real consumers of the interfaces before generalizing them further.
+
+## 2. Micro Matter — early
+- Prototype independent local volumes at 6.25 cm, 3.125 cm and 1.5625 cm candidate voxel pitches without globally refining terrain.
+- Establish stable local-to-world transforms, conservative bounds, material/color channels and exact local edits.
+- Render one microvoxel asset in the sandbox; then add multiple instances and ray picking.
+- Compare packed octrees, occupancy-masked bricks and wide trees on identical scenes. Keep reference renderer.
+- Separate simulation resolution from storage/render resolution.
+
+Gate: an independently translated and rotated detailed asset renders and picks correctly; no global fine-grid allocation; conversions preserve supported attributes. Measure representative memory and traversal costs.
+
+## 3. Living Light and Voxel Artistry — parallel early visual tracks
+- Material palette, per-voxel color and optional normals; distinguish geometric from shading normals.
+- Add direct shadows, ambient occlusion and emissive materials, then temporal accumulation/denoising and indirect-light experiments.
+- Build a deterministic procedural vegetation generator and simple voxel asset import pipeline with explicit scale, occupancy and material rules.
+- Generate a detailed tree, rock and grass patch; then integrate terrain scatter, variation and instancing.
+- Add distance-aware asset representation and test edits, moving objects and lighting invalidation.
+
+Gate: reproducible comparison scene that looks materially closer to the Living Forest target, with editable assets and measured frame times. Full global illumination is not required for initial progress.
+
+## 4. Physical Matter — early after local volumes
+- Independent object IDs, poses, velocities, bounds and static/dynamic ownership.
+- Broad phase and conservative collision queries; use fixed timestep and existing physics library where suitable after evaluation.
+- One voxel body falls onto terrain; test rotation, stacking, sleeping and collision after an edit.
+- Prototype connectivity detection and detach a disconnected piece, preserving mass/material and geometry. Use simpler collision proxies first.
+- Add bounded debris and destruction workloads; later investigate fracture, joints, deformation and structural support.
+
+Gate: controlled falling/stacking scene and repeatable detach test, no lost matter during ownership transfer, no physics assumptions tied to renderer format. Game-oriented rather than engineering-grade simulation.
+
+## 5. Living Worlds — simulation research
+Start a small water experiment once active tiles and geometry queries exist; do not require completed rigid-body destruction to test a standalone fluid box.
+- Separate dense/sparse active simulation tiles, scalar/vector channels, boundary conditions and fixed simulation timestep.
+- Prototype a conservative gravity-driven liquid in a bounded container; then exchange flux across tiles and handle terrain edits.
+- Compare grid/particle/heightfield approaches by required behavior, conservation, stability and cost.
+- Extend to granular material and vegetation motion. Couple to rigid bodies only after standalone solvers are stable.
+- Audio: sound events and basic spatial playback can begin earlier; add HRTF, obstruction and dynamic reverb using independent acoustic proxies.
+
+Gate: reproducible conservation/stability tests, bounded active memory, clear behavior at unloaded boundaries; no claim of realistic fluids from a visual effect alone.
+
+## 6. The Living Forest — integrated showcase
+Combine streaming, detailed foliage/assets, microvoxel editing, lighting and basic physical objects into one coherent explorable scene. Include save/load of edited terrain and assets, approachable controls and settings. Assess visual quality through screenshots and exploration, and performance through frame-time distributions, memory budgets and representative edit/physics workloads. See VISION.md.
+
+## 7. Beyond the Horizon — scalability and persistence (ongoing)
+- Incremental region residency and uploads; bounded worker scheduling, cancellation, priority and cache budgets.
+- Versioned disk persistence with generator version, seed, journal compaction, crash-safe writes and round-trip tests.
+- Camera-relative precision and origin rebasing; horizontal and vertical scalability.
+- Rendering LOD with conservative coverage, transitions and preservation of fine edits; independently adjustable simulation LOD.
+- Hardware-aware geometry budgets, multiple GPU arenas and clear fallback modes.
+- These improvements proceed when required by earlier slices; do not defer correctness or save safety until the showcase.
+
+## 8. Later extensions
+Advanced GI and atmosphere, complex fluid/rigid coupling, granular and deformable objects, dynamic vegetation, acoustic propagation, scripting/modding, richer editor, multiplayer research. Multiplayer is intentionally late; stable identifiers and explicit mutation boundaries are useful now but do not imply deterministic network replication.
+
+## Development rhythm
+Plan the next one or two slices, implement a small vertical feature, verify, then revise. Keep unit tests and manual regression checks proportional to risk. Report build/runtime validation status separately from implementation status. Do not equate an unchecked item with a completed feature or an extrapolation with a benchmark.
