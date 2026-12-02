@@ -21,3 +21,6 @@ Editor brush volumes are independent of octree cell boundaries. Half-open finest
 
 ## Beyond the Horizon I
 Resident window spans sixteen independently generated 128 m horizontal terrain tiles, x/z [-128,384) m and y [0,256) m. CPU octree roots remain globally signed; GPU addresses are translated by (+512,0,+512) finest units and use rectangular page dimensions. Generation samples global coordinates and clips vegetation writes to its own tile, including a two-metre neighbor seed halo. This is a fixed resident window, not a streaming cache; future revisions must parameterize its origin and manage tile lifetime.
+
+## Beyond the Horizon II
+A 512×512 m resident window shifts in 128 m steps in free flight. Global signed CPU roots map into a movable rectangular GPU page table; offset passed in camera eye.w/forward.w. Worker generates incoming tiles only; main thread merges a snapshot of overlapping roots and replays clipped per-tile edit commands for incoming tiles. Packed GPU cache rebuilt at window transition; ordinary edits remain incremental. Session journal retains accepted edits including air, but no disk persistence or bounded journal yet. This is a correctness-first streaming baseline, not a fully asynchronous render cache.
