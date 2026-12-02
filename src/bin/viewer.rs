@@ -304,6 +304,17 @@ fn release(window:&winit::window::Window) { let _=window.set_cursor_grab(CursorG
 #[cfg(test)]
 mod brush_tests {
     use super::*;
+    #[test] fn adjacent_regions_are_order_independent(){
+        let mut a=World::default();let mut b=World::default();
+        generate_region(&mut a,-1,0);generate_region(&mut a,0,0);
+        generate_region(&mut b,0,0);generate_region(&mut b,-1,0);
+        for z in 0..128 {for x in -3..3 {for y in 0..105 {
+            let p=[x*4,y*4,z*4];
+            assert_eq!(a.get(p),b.get(p));
+            if y<=terrain_height(x,z){assert_ne!(a.get(p),0);}
+        }}}
+        assert_eq!(a.node_count(),b.node_count());
+    }
     #[test] fn flexible_face_placement(){
         let hit=picking::Hit{cell:[35,45,63],previous:Some([35,46,63])};
         assert_eq!(brush_origin(&hit,5,0,false,true),Some([35,46,63]));
