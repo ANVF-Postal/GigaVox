@@ -90,8 +90,10 @@ async fn run() {
     let mut vsync=true;
     let mut reference=false;
     let mut brush=2u32;
+    let mut snap=0u32;
+    let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; Z/X: smaller/larger edit cell; Esc: release mouse or exit");
+    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -127,6 +129,9 @@ async fn run() {
                                 KeyCode::F3 => { reference=!reference; println!("Traversal: {}",if reference {"per-cell reference"} else {"hierarchical"}); },
                                 KeyCode::KeyZ => brush=brush.saturating_sub(1),
                                 KeyCode::KeyX => brush=(brush+1).min(5),
+                                KeyCode::KeyG => aligned=!aligned,
+                                KeyCode::KeyC => snap=snap.saturating_sub(1),
+                                KeyCode::KeyV => snap=(snap+1).min(5),
                                 KeyCode::Digit1 => material=1,
                                 KeyCode::Digit2 => material=2,
                                 KeyCode::Digit3 => material=3,
@@ -144,48 +149,41 @@ async fn run() {
                 WindowEvent::MouseInput {state:ElementState::Pressed,button,..} if free => {
                     if !captured { captured=capture(&window); }
                     else if let Some(hit)=picking::pick(&world,eye*4.0,direction(yaw,pitch),2048.0) {
-                        let edit=match button {
-                            MouseButton::Left=>Some((hit.cell,0)),
-                            MouseButton::Right=>hit.previous.and_then(|p| {
-                                // Move one coarse cell outward from the hit face.
-                                let origin=gigavox::cell_origin(hit.cell,brush)?;
-                                let edge=1i64<<brush;
-                                let mut dest=origin;
-                                for a in 0..3 {if p[a]!=hit.cell[a] {dest[a]+=(p[a]-hit.cell[a])*edge;}}
-                                if picking::inside(dest) {Some((dest,material))}else{None}
-                            }),
-                            _=>None,
-                        };
-                        if let Some((p,m))=edit {
-                            let origin=gigavox::cell_origin(p,brush).unwrap();
-                            let edge=1i64<<brush;
-                            // Placement never overwrites existing material, including fine detail.
-                            let empty=(0..edge).all(|z|(0..edge).all(|y|(0..edge).all(|x|world.get([origin[0]+x,origin[1]+y,origin[2]+z])==0)));
-                            if picking::inside(origin) && (m==0 || empty) {
+                        let edge=1i64<<brush;
+                        let placing=button==MouseButton::Right;
+                        if placing || button==MouseButton::Left {
+                            if let Some(origin)=brush_origin(&hit,brush,snap,aligned,placing) {
+                            let m=if placing {material}else{0};
+                            let hi=origin.map(|v|v+edge);
+                            let fits=picking::inside(origin)&&picking::inside(hi.map(|v|v-1));
+                            let empty=!placing || (0..edge).all(|z|(0..edge).all(|y|(0..edge).all(|x|world.get([origin[0]+x,origin[1]+y,origin[2]+z])==0)));
+                            if fits && empty {
                                 // Save the affected aligned cube for rollback if arena capacity is exceeded.
                                 let mut old=Vec::new();
                                 for z in 0..edge {for y in 0..edge {for x in 0..edge {
                                     let q=[origin[0]+x,origin[1]+y,origin[2]+z];
                                     old.push((q,world.get(q)));
                                 }}}
-                                world.set_cell(origin,brush,m);
-                                let root=origin.map(|v|v.div_euclid(gigavox::EDGE as i64));
-                                if let Some(update)=pool.update_root(&world,root,arena_words) {
+                                let roots=world.fill_box(origin,hi,m);
+                                if let Some(updates)=pool.update_roots(&world,&roots,arena_words) {
                                     nodes=world.node_count();
-                                    let group_count=update.ranges.iter().map(|r|r.len()/8).sum::<usize>();
-                                    edit_bytes=8;
-                                    for range in update.ranges {
-                                        edit_bytes+=range.len()*4;
-                                        queue.write_buffer(&grid,(range.start*4) as u64,bytemuck::cast_slice(&pool.cells[range]));
+                                    edit_bytes=0;
+                                    for update in updates {
+                                        edit_bytes+=8;
+                                        for range in update.ranges {
+                                            edit_bytes+=range.len()*4;
+                                            queue.write_buffer(&grid,(range.start*4) as u64,bytemuck::cast_slice(&pool.cells[range]));
+                                        }
+                                        for index in [update.page,update.coarse] {
+                                            queue.write_buffer(&pages,(index*4) as u64,bytemuck::bytes_of(&pool.pages[index]));
+                                        }
                                     }
-                                    for index in [update.page,update.coarse] {
-                                        queue.write_buffer(&pages,(index*4) as u64,bytemuck::bytes_of(&pool.pages[index]));
-                                    }
-                                    println!("Edit: root {root:?}, brush {:.2} m, material {m}, {group_count} child groups, {edit_bytes} B uploaded",(1u32<<brush) as f32/4.0);
+                                    println!("Edit: {} roots, origin {origin:?}, brush {:.2} m, material {m}, {edit_bytes} B uploaded",roots.len(),edge as f32/4.0);
                                 } else {
                                     for (q,v) in old {world.set(q,v);}
                                     eprintln!("Adaptive arena capacity reached; edit rejected");
                                 }
+                            }
                             }
                         }
                     }
@@ -218,7 +216,7 @@ async fn run() {
                     let up=right.cross(forward);
                     let selected=if free {picking::pick(&world,eye*4.0,forward,2048.0)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|{
-                        let p=gigavox::cell_origin(h.cell,brush).unwrap();
+                        let p=brush_origin(&h,brush,snap,aligned,false).unwrap_or(h.cell);
                         [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
                     });
                     let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],(eye*4.0).extend(0.0).to_array(),forward.extend(0.0).to_array(),right.extend(0.0).to_array(),up.extend(0.0).to_array(),selection];
@@ -238,7 +236,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | brush {:.2} m | nodes {nodes} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},(1u32<<brush) as f32/4.0,pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | brush {:.2} m | {} | nodes {nodes} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
@@ -250,6 +248,25 @@ async fn run() {
     }).unwrap();
 }
 
+// Placement touches the hit face exactly; tangential coordinates snap to
+// an independent grid. Flexible removal is anchored inward at the hit face.
+fn brush_origin(hit:&picking::Hit,brush:u32,snap:u32,aligned:bool,placing:bool)->Option<[i64;3]>{
+    let edge=1i64<<brush;
+    let mut p=gigavox::cell_origin(hit.cell,if aligned {brush}else{snap.min(brush)})?;
+    if aligned && !placing{return Some(p);}
+    if let Some(prev)=hit.previous {
+        for a in 0..3 {
+            let d=prev[a]-hit.cell[a];
+            if d!=0 {
+                p[a]=if aligned {p[a]+d*edge}
+                    else if placing {if d>0 {hit.cell[a]+1}else{hit.cell[a]-edge}}
+                    else {if d>0 {hit.cell[a]-edge+1}else{hit.cell[a]}};
+                break;
+            }
+        }
+    } else if placing{return None;}
+    Some(p)
+}
 fn direction(yaw:f32,pitch:f32)->Vec3 { Vec3::new(pitch.cos()*yaw.cos(),pitch.sin(),pitch.cos()*yaw.sin()) }
 fn capture(window:&winit::window::Window)->bool {
     let ok=window.set_cursor_grab(CursorGrabMode::Locked).or_else(|_|window.set_cursor_grab(CursorGrabMode::Confined)).is_ok();
