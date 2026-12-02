@@ -172,6 +172,7 @@ async fn run() {
                                 let root=origin.map(|v|v.div_euclid(gigavox::EDGE as i64));
                                 if let Some(update)=pool.update_root(&world,root,arena_words) {
                                     nodes=world.node_count();
+                                    let group_count=update.ranges.iter().map(|r|r.len()/8).sum::<usize>();
                                     edit_bytes=8;
                                     for range in update.ranges {
                                         edit_bytes+=range.len()*4;
@@ -180,6 +181,7 @@ async fn run() {
                                     for index in [update.page,update.coarse] {
                                         queue.write_buffer(&pages,(index*4) as u64,bytemuck::bytes_of(&pool.pages[index]));
                                     }
+                                    println!("Edit: root {root:?}, brush {:.2} m, material {m}, {group_count} child groups, {edit_bytes} B uploaded",(1u32<<brush) as f32/4.0);
                                 } else {
                                     for (q,v) in old {world.set(q,v);}
                                     eprintln!("Adaptive arena capacity reached; edit rejected");
