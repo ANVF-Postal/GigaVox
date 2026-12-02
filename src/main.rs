@@ -1,11 +1,27 @@
-use gigavox::World;
+use gigavox::{World, AIR};
+use gigavox::volume::{Bounds, DenseVolume, Descriptor, Frame, Pitch, ReadVolume, EditVolume, TerrainView, TerrainEdit, extract, paste};
+use gigavox::material::MaterialRegistry;
+use gigavox::changes::{ChangeTracker, Fill};
 
 fn main() {
     let mut world = World::default();
-    world.set([0, 0, 0], 1);
-    world.set([-1, 0, 0], 2);
-    println!("GigaVox {} — CPU foundation", env!("CARGO_PKG_VERSION"));
-    println!("Allocated bricks: {}", world.brick_count());
-    println!("Sample materials: {}, {}", world.get([0, 0, 0]), world.get([-1, 0, 0]));
-    println!("Renderer not implemented yet.");
+    let bounds = Bounds::new([-4;3],[4;3]).unwrap();
+    let mut tracker = ChangeTracker::default();
+    let revision = tracker.current();
+    let change = tracker.apply(&mut TerrainEdit::new(&mut world,bounds),revision,
+        Fill { bounds,material:3 }).unwrap();
+    let mut dense = extract(&TerrainView::new(&world,bounds),bounds,4096).unwrap();
+    dense.set([0;3],AIR).unwrap();
+    paste(&dense,&mut TerrainEdit::new(&mut world,bounds)).unwrap();
+    assert_eq!(world.get([0;3]),AIR);
+    let materials = MaterialRegistry::sandbox();
+    let desc = Descriptor { bounds:Bounds::new([0;3],[64;3]).unwrap(),pitch:Pitch::new(64).unwrap(),frame:Frame::Local(1) };
+    let mut local = DenseVolume::new(desc,1024*1024).unwrap();
+    local.fill(Bounds::new([0;3],[8;3]).unwrap(),4).unwrap();
+    println!("GigaVox {} — Matter Framework CPU demo",env!("CARGO_PKG_VERSION"));
+    println!("Revision {} touched {} roots",change.after.value(),change.terrain_roots().count());
+    println!("Exact terrain round trip: {} samples, {} bytes; carved sample {}",dense.samples().len(),dense.payload_bytes(),world.get([0;3]));
+    println!("Local volume: {} cm pitch, {} samples, {} bytes",local.descriptor().pitch.metres()*100.0,local.samples().len(),local.payload_bytes());
+    println!("Registered materials: {}",materials.iter().count());
+    println!("Run cargo run --release --bin viewer for the interactive terrain.");
 }
