@@ -38,8 +38,12 @@ async fn run() {
     let mut pool=Pool::from_world(&world);
     println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); GPU node words: {}; used GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.cells.len(),pool.bytes());
     // Bounded arena reserve; child groups are recycled on root-local edits.
-    let arena_words=(pool.cells.len()+262144).next_power_of_two();
-    let grid=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Adaptive node arena"),size:(arena_words*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    let limits=device.limits();
+    let max_arena_words=(u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size)/4) as usize;
+    assert!(pool.cells.len()<=max_arena_words,"Initial terrain exceeds GPU storage binding limit");
+    let tight=std::env::var_os("GIGAVOX_TIGHT_ARENA").is_some();
+    let mut arena_words=if tight {pool.cells.len()}else{(pool.cells.len()+262144).next_power_of_two().min(max_arena_words)};
+    let mut grid=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Adaptive node arena"),size:(arena_words*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
     println!("Reserved node arena: {} bytes",arena_words*4);
     let pages = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("Page table"), contents:bytemuck::cast_slice(&pool.pages), usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST});
@@ -51,7 +55,7 @@ async fn run() {
         fragment:Some(wgpu::FragmentState {module:&shader,entry_point:"fs",targets:&[Some(wgpu::ColorTargetState {format:config.format,blend:None,write_mask:wgpu::ColorWrites::ALL})]}),
         primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview:None,
     });
-    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {label:None,layout:&pipeline.get_bind_group_layout(0),entries:&[
+    let mut bind = device.create_bind_group(&wgpu::BindGroupDescriptor {label:None,layout:&pipeline.get_bind_group_layout(0),entries:&[
         wgpu::BindGroupEntry {binding:0,resource:grid.as_entire_binding()},
         wgpu::BindGroupEntry {binding:1,resource:camera.as_entire_binding()},
         wgpu::BindGroupEntry {binding:2,resource:pages.as_entire_binding()},
@@ -152,14 +156,61 @@ async fn run() {
                                     old.push((q,world.get(q)));
                                 }}}
                                 let roots=world.fill_box(origin,hi,m);
-                                if let Some(updates)=pool.update_roots(&world,&roots,arena_words) {
+                                let mut updates=pool.update_roots(&world,&roots,arena_words);
+                                let mut grew=false;
+                                let mut attempted_words=arena_words;
+                                // Failed preflight leaves the CPU-side GPU cache untouched.
+                                while updates.is_none() {
+                                    let Some(next)=next_arena_words(attempted_words,max_arena_words) else {break;};
+                                    attempted_words=next;
+                                    // Allocate before committing any cache changes. Preserve old
+                                    // buffer and bindings if the device rejects the allocation.
+                                    device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+                                    device.push_error_scope(wgpu::ErrorFilter::Validation);
+                                    let candidate=device.create_buffer(&wgpu::BufferDescriptor{
+                                        label:Some("Grown adaptive node arena"),size:(next*4) as u64,
+                                        usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,
+                                        mapped_at_creation:false
+                                    });
+                                    let validation=pollster::block_on(device.pop_error_scope());
+                                    let oom=pollster::block_on(device.pop_error_scope());
+                                    if let Some(err)=validation.or(oom) {
+                                        eprintln!("GPU arena growth failed: {err}");break;
+                                    }
+                                    let result=pool.update_roots(&world,&roots,next);
+                                    if result.is_none() {
+                                        // A single edit can require more than one doubling.
+                                        // Keep the previous live buffer until a retry succeeds.
+                                        drop(candidate);
+                                        continue;
+                                    }
+                                    let old_words=arena_words;
+                                    arena_words=next;
+                                    grid=candidate;
+                                    bind=device.create_bind_group(&wgpu::BindGroupDescriptor{
+                                        label:Some("Grown arena bindings"),layout:&pipeline.get_bind_group_layout(0),entries:&[
+                                            wgpu::BindGroupEntry{binding:0,resource:grid.as_entire_binding()},
+                                            wgpu::BindGroupEntry{binding:1,resource:camera.as_entire_binding()},
+                                            wgpu::BindGroupEntry{binding:2,resource:pages.as_entire_binding()},
+                                        ]
+                                    });
+                                    updates=result;grew=true;
+                                    println!("GPU arena grew: {} -> {} bytes",old_words*4,arena_words*4);
+                                }
+                                if let Some(updates)=updates {
                                     nodes=world.node_count();
                                     edit_bytes=0;
+                                    if grew {
+                                        queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
+                                        edit_bytes=pool.cells.len()*4;
+                                    }
                                     for update in updates {
                                         edit_bytes+=8;
                                         for range in update.ranges {
-                                            edit_bytes+=range.len()*4;
-                                            queue.write_buffer(&grid,(range.start*4) as u64,bytemuck::cast_slice(&pool.cells[range]));
+                                            if !grew {
+                                                edit_bytes+=range.len()*4;
+                                                queue.write_buffer(&grid,(range.start*4) as u64,bytemuck::cast_slice(&pool.cells[range]));
+                                            }
                                         }
                                         for index in [update.page,update.coarse] {
                                             queue.write_buffer(&pages,(index*4) as u64,bytemuck::bytes_of(&pool.pages[index]));
@@ -168,7 +219,7 @@ async fn run() {
                                     println!("Edit: {} roots, origin {origin:?}, brush {:.2} m, material {m}, {edit_bytes} B uploaded",roots.len(),edge as f32/4.0);
                                 } else {
                                     for (q,v) in old {world.set(q,v);}
-                                    eprintln!("Adaptive arena capacity reached; edit rejected");
+                                    eprintln!("Adaptive arena device limit or allocation failure; edit rejected");
                                 }
                             }
                             }
@@ -237,6 +288,9 @@ async fn run() {
 
 // Placement touches the hit face exactly; tangential coordinates snap to
 // an independent grid. Flexible removal is anchored inward at the hit face.
+fn next_arena_words(current:usize,maximum:usize)->Option<usize>{
+    if current>=maximum {None}else{Some(current.saturating_mul(2).max(1).min(maximum))}
+}
 fn brush_origin(hit:&picking::Hit,brush:u32,snap:u32,aligned:bool,placing:bool)->Option<[i64;3]>{
     let edge=1i64<<brush;
     let mut p=gigavox::cell_origin(hit.cell,if aligned {brush}else{snap.min(brush)})?;
@@ -304,6 +358,11 @@ fn release(window:&winit::window::Window) { let _=window.set_cursor_grab(CursorG
 #[cfg(test)]
 mod brush_tests {
     use super::*;
+    #[test] fn arena_growth_is_bounded(){
+        assert_eq!(next_arena_words(8,32),Some(16));
+        assert_eq!(next_arena_words(24,32),Some(32));
+        assert_eq!(next_arena_words(32,32),None);
+    }
     #[test] fn adjacent_regions_are_order_independent(){
         let mut a=World::default();let mut b=World::default();
         generate_region(&mut a,-1,0);generate_region(&mut a,0,0);
