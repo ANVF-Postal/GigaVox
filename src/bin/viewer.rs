@@ -37,20 +37,24 @@ async fn run() {
         let h=(14.0+valley*0.34+12.0*(xf*0.037).sin()*(zf*0.041).cos()+5.0*(xf*0.12+zf*0.07).sin()).clamp(5.0,95.0) as i64;
         for y in 0..=h {
             let m=if y==h && h<65 {1} else if y>=h-3 && h<65 {2} else {3};
-            world.set([x,y,z],m);
+            world.set_cell([x*4,y*4,z*4],2,m);
         }
         if x>3 && x<252 && z>3 && z<252 && h>18 && h<55 && (x*73+z*137+x*z*19)%307==0 {
-            for y in h+1..=h+7 {world.set([x,y,z],4);}
+            for y in h+1..=h+7 {world.set_cell([x*4,y*4,z*4],2,4);}
             for dz in -2i64..=2 {for dx in -2i64..=2 {for dy in 5i64..=9 {
-                if dx.abs()+dz.abs()+(dy-7).abs()<=4 && world.get([x+dx,h+dy,z+dz])==0 {
-                    world.set([x+dx,h+dy,z+dz],1);
+                if dx.abs()+dz.abs()+(dy-7).abs()<=4 && world.get([(x+dx)*4,(h+dy)*4,(z+dz)*4])==0 {
+                    world.set_cell([(x+dx)*4,(h+dy)*4,(z+dz)*4],2,1);
                 }
             }}}
         }
     }}
     let mut pool=Pool::from_world(&world);
-    println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); mixed slot capacity: {}; allocated GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.capacity(),pool.bytes());
-    let grid = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("Brick pool"), contents:bytemuck::cast_slice(&pool.cells), usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST});
+    println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); GPU node words: {}; used GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.cells.len(),pool.bytes());
+    // Bounded arena reserve; rebuild packed nodes after each edit in this prototype.
+    let arena_words=(pool.cells.len()+262144).next_power_of_two();
+    let grid=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Adaptive node arena"),size:(arena_words*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
+    println!("Reserved node arena: {} bytes",arena_words*4);
     let pages = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("Page table"), contents:bytemuck::cast_slice(&pool.pages), usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST});
     let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:96,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {label:Some("Voxel DDA"),source:wgpu::ShaderSource::Wgsl(include_str!("../first_light.wgsl").into())});
@@ -84,7 +88,7 @@ async fn run() {
     let mut material = 3u16;
     let mut vsync=true;
     let mut reference=false;
-    let mut brush=0u32;
+    let mut brush=2u32;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
     println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; Z/X: smaller/larger edit cell; Esc: release mouse or exit");
     events.run(move |event, target| {
@@ -121,7 +125,7 @@ async fn run() {
                                 },
                                 KeyCode::F3 => { reference=!reference; println!("Traversal: {}",if reference {"per-cell reference"} else {"hierarchical"}); },
                                 KeyCode::KeyZ => brush=brush.saturating_sub(1),
-                                KeyCode::KeyX => brush=(brush+1).min(3),
+                                KeyCode::KeyX => brush=(brush+1).min(5),
                                 KeyCode::Digit1 => material=1,
                                 KeyCode::Digit2 => material=2,
                                 KeyCode::Digit3 => material=3,
@@ -134,11 +138,11 @@ async fn run() {
                 WindowEvent::Focused(false) => { keys.clear(); release(&window); captured=false; },
                 WindowEvent::MouseWheel {delta,..} if captured => {
                     let amount=match delta {MouseScrollDelta::LineDelta(_,y)=>y,MouseScrollDelta::PixelDelta(p)=>p.y as f32/120.0};
-                    speed=(speed*1.2f32.powf(amount)).clamp(0.5,80.0);
+                    speed=(speed*1.2f32.powf(amount)).clamp(0.05,80.0);
                 },
                 WindowEvent::MouseInput {state:ElementState::Pressed,button,..} if free => {
                     if !captured { captured=capture(&window); }
-                    else if let Some(hit)=picking::pick(&world,eye,direction(yaw,pitch),512.0) {
+                    else if let Some(hit)=picking::pick(&world,eye*4.0,direction(yaw,pitch),2048.0) {
                         let edit=match button {
                             MouseButton::Left=>Some((hit.cell,0)),
                             MouseButton::Right=>hit.previous.and_then(|p| {
@@ -157,17 +161,23 @@ async fn run() {
                             // Placement never overwrites existing material, including fine detail.
                             let empty=(0..edge).all(|z|(0..edge).all(|y|(0..edge).all(|x|world.get([origin[0]+x,origin[1]+y,origin[2]+z])==0)));
                             if picking::inside(origin) && (m==0 || empty) {
-                                if let Some(change)=pool.edit_cell(origin,brush,m) {
-                                    world.set_cell(origin,brush,m);
+                                // Save the affected aligned cube for rollback if arena capacity is exceeded.
+                                let mut old=Vec::new();
+                                for z in 0..edge {for y in 0..edge {for x in 0..edge {
+                                    let q=[origin[0]+x,origin[1]+y,origin[2]+z];
+                                    old.push((q,world.get(q)));
+                                }}}
+                                world.set_cell(origin,brush,m);
+                                let next=Pool::from_world(&world);
+                                if next.cells.len()<=arena_words {
+                                    pool=next;
                                     nodes=world.node_count();
-                                    if let Some(slot)=change.slot {
-                                        let start=slot*512;
-                                        queue.write_buffer(&grid,(start*4) as u64,bytemuck::cast_slice(&pool.cells[start..start+512]));
-                                    }
-                                    for index in [change.page,change.coarse] {
-                                        queue.write_buffer(&pages,(index*4) as u64,bytemuck::bytes_of(&pool.pages[index]));
-                                    }
-                                } else { eprintln!("Brick pool capacity reached; edit rejected"); }
+                                    queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
+                                    queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
+                                } else {
+                                    for (q,v) in old {world.set(q,v);}
+                                    eprintln!("Adaptive arena capacity reached; edit rejected");
+                                }
                             }
                         }
                     }
@@ -198,12 +208,12 @@ async fn run() {
                     }
                     let right=forward.cross(Vec3::Y).normalize();
                     let up=right.cross(forward);
-                    let selected=if free {picking::pick(&world,eye,forward,512.0)}else{None};
+                    let selected=if free {picking::pick(&world,eye*4.0,forward,2048.0)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|{
                         let p=gigavox::cell_origin(h.cell,brush).unwrap();
                         [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
                     });
-                    let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],eye.extend(0.0).to_array(),forward.extend(0.0).to_array(),right.extend(0.0).to_array(),up.extend(0.0).to_array(),selection];
+                    let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],(eye*4.0).extend(0.0).to_array(),forward.extend(0.0).to_array(),right.extend(0.0).to_array(),up.extend(0.0).to_array(),selection];
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
                     let frame=match surface.get_current_texture() {
                         Ok(f)=>f,
@@ -220,7 +230,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | brush {} | nodes {nodes} | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},1u32<<brush,pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | brush {:.2} m | nodes {nodes} | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},(1u32<<brush) as f32/4.0,pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
