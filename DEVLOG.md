@@ -31,3 +31,6 @@ Screenshot shows clipped/fuzzy outer terrain edge at 1920x1017, 180 FPS VSync. S
 
 ## Boundary validation and Adaptive Matter I
 User confirms outer-edge issue fixed. CPU world now stores sparse 8³ roots as octrees with material leaves at levels 0–3; aligned coarse edits replace subtrees, fine edits split leaves, identical children merge. GPU cache remains existing brick format with expansion on upload; coarse edits affect one aligned brick or subregion. Z/X adjust brush edge 1/2/4/8 finest units; left removes aligned volume, right adds adjacent aligned cube only if empty. Selection highlights affected removal volume. Title reports CPU node count (not byte memory). Added split/merge and CPU/GPU cache agreement tests. New code uncompiled; visual and test validation pending. No sub-unit geometry, cross-root merging, LOD or streaming yet.
+
+## Adaptive Matter I validation — user report
+All 12 checks passed, including compilation and unit tests, landscape, world boundary, brush sizes, selection, coarse/fine removal and placement, node merging, non-overwriting placement, camera and visual correctness. User reported dead_code warning for Pool::edit wrapper used only by tests. Removed wrapper and migrated tests to edit_cell(..., 0, ...); cleanup build awaits verification. Next: finer geometry and region-local GPU addressing.
