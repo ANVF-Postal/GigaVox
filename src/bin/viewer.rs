@@ -30,17 +30,26 @@ async fn run() {
     if let Some(format) = caps.formats.iter().copied().find(|f| f.is_srgb()) { config.format = format; }
     surface.configure(&device, &config);
     let mut world = World::default();
-    for z in 0..128i64 { for x in 0..128i64 {
-        let h = (15.0 + 8.0*(x as f32*0.065).sin() + 6.0*(z as f32*0.08).cos()) as i64;
-        for y in 0..=h { world.set([x,y,z], if y==h {1} else {2}); }
-    }}
-    for z in 60..68 { for x in 60..68 { for y in 30..40 {
-        if x==60 || x==67 || z==60 || z==67 || y==39 {
-            world.set([x,y,z], if y==39 {4} else {3});
+    // A deterministic landscape with a valley, stone ridges and scattered trees.
+    for z in 0..256i64 { for x in 0..256i64 {
+        let (xf,zf)=(x as f32,z as f32);
+        let valley=(xf-128.0-24.0*(zf*0.035).sin()).abs();
+        let h=(14.0+valley*0.34+12.0*(xf*0.037).sin()*(zf*0.041).cos()+5.0*(xf*0.12+zf*0.07).sin()).clamp(5.0,95.0) as i64;
+        for y in 0..=h {
+            let m=if y==h && h<65 {1} else if y>=h-3 && h<65 {2} else {3};
+            world.set([x,y,z],m);
         }
-    }}}
+        if x>3 && x<252 && z>3 && z<252 && h>18 && h<55 && (x*73+z*137+x*z*19)%307==0 {
+            for y in h+1..=h+7 {world.set([x,y,z],4);}
+            for dz in -2i64..=2 {for dx in -2i64..=2 {for dy in 5i64..=9 {
+                if dx.abs()+dz.abs()+(dy-7).abs()<=4 && world.get([x+dx,h+dy,z+dz])==0 {
+                    world.set([x+dx,h+dy,z+dz],1);
+                }
+            }}}
+        }
+    }}
     let mut pool=Pool::from_world(&world);
-    println!("CPU bricks: {}; GPU brick pool: {} active / {} capacity; allocated GPU payload: {} bytes including page table",world.brick_count(),pool.active(),pool.capacity(),pool.bytes());
+    println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); mixed slot capacity: {}; allocated GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.capacity(),pool.bytes());
     let grid = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("Brick pool"), contents:bytemuck::cast_slice(&pool.cells), usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST});
     let pages = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("Page table"), contents:bytemuck::cast_slice(&pool.pages), usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST});
     let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:96,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
@@ -66,11 +75,11 @@ async fn run() {
     let mut free = false;
     let mut captured = false;
     let mut keys = HashSet::new();
-    let mut eye = Vec3::new(64.0+angle.cos()*150.0,100.0,64.0+angle.sin()*150.0);
-    let initial = (Vec3::new(64.0,18.0,64.0)-eye).normalize();
+    let mut eye = Vec3::new(128.0+angle.cos()*300.0,175.0,128.0+angle.sin()*300.0);
+    let initial = (Vec3::new(128.0,40.0,128.0)-eye).normalize();
     let mut yaw = initial.z.atan2(initial.x);
     let mut pitch = initial.y.asin();
-    let mut speed = 8.0f32;
+    let mut speed = 24.0f32;
     let mut material = 3u16;
     let mut vsync=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
@@ -96,7 +105,7 @@ async fn run() {
                                 KeyCode::Tab => {
                                     free=!free; keys.clear();
                                     if free {
-                                        let f=(Vec3::new(64.0,18.0,64.0)-eye).normalize();
+                                        let f=(Vec3::new(128.0,40.0,128.0)-eye).normalize();
                                         yaw=f.z.atan2(f.x); pitch=f.y.asin();
                                         captured=capture(&window);
                                     } else { release(&window); captured=false; }
@@ -123,7 +132,7 @@ async fn run() {
                 },
                 WindowEvent::MouseInput {state:ElementState::Pressed,button,..} if free => {
                     if !captured { captured=capture(&window); }
-                    else if let Some(hit)=picking::pick(&world,eye,direction(yaw,pitch),256.0) {
+                    else if let Some(hit)=picking::pick(&world,eye,direction(yaw,pitch),512.0) {
                         let edit=match button {
                             MouseButton::Left=>Some((hit.cell,0)),
                             MouseButton::Right=>hit.previous.map(|p|(p,material)),
@@ -133,16 +142,12 @@ async fn run() {
                             if picking::inside(p) && (m==0 || world.get(p)==0) {
                                 if let Some(change)=pool.edit(p,m) {
                                     world.set(p,m);
-                                    if let Some((slot,offset))=change.cell {
-                                        queue.write_buffer(&grid,((slot*512+offset)*4) as u64,bytemuck::bytes_of(&(m as u32)));
+                                    if let Some(slot)=change.slot {
+                                        let start=slot*512;
+                                        queue.write_buffer(&grid,(start*4) as u64,bytemuck::cast_slice(&pool.cells[start..start+512]));
                                     }
-                                    if let Some(page)=change.page {
-                                        let entry=pool.pages[page];
-                                        if entry!=0 {
-                                            let start=(entry as usize-1)*512;
-                                            queue.write_buffer(&grid,(start*4) as u64,bytemuck::cast_slice(&pool.cells[start..start+512]));
-                                        }
-                                        queue.write_buffer(&pages,(page*4) as u64,bytemuck::bytes_of(&entry));
+                                    for index in [change.page,change.coarse] {
+                                        queue.write_buffer(&pages,(index*4) as u64,bytemuck::bytes_of(&pool.pages[index]));
                                     }
                                 } else { eprintln!("Brick pool capacity reached; edit rejected"); }
                             }
@@ -170,12 +175,12 @@ async fn run() {
                         }
                     } else {
                         if orbit {angle+=dt*0.25;}
-                        eye=Vec3::new(64.0+angle.cos()*150.0,100.0,64.0+angle.sin()*150.0);
-                        forward=(Vec3::new(64.0,18.0,64.0)-eye).normalize();
+                        eye=Vec3::new(128.0+angle.cos()*300.0,175.0,128.0+angle.sin()*300.0);
+                        forward=(Vec3::new(128.0,40.0,128.0)-eye).normalize();
                     }
                     let right=forward.cross(Vec3::Y).normalize();
                     let up=right.cross(forward);
-                    let selected=if free {picking::pick(&world,eye,forward,256.0)}else{None};
+                    let selected=if free {picking::pick(&world,eye,forward,512.0)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|[h.cell[0] as f32,h.cell[1] as f32,h.cell[2] as f32,1.0]);
                     let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},0.0],eye.extend(0.0).to_array(),forward.extend(0.0).to_array(),right.extend(0.0).to_array(),up.extend(0.0).to_array(),selection];
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
@@ -194,7 +199,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | speed {speed:.1} | {} bricks | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},pool.active(),if vsync {"VSync"}else{"Uncapped"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | speed {speed:.1} | {} bricks ({} uniform) | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
