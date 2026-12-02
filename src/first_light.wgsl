@@ -34,19 +34,30 @@ fn material(p: vec3<i32>, page: u32) -> u32 {
     let entry = max(max(lo.x,lo.y),lo.z);
     let exit = min(min(hi.x,hi.y),hi.z);
     let sky = mix(vec3<f32>(0.65,0.77,0.87),vec3<f32>(0.18,0.39,0.67),clamp(rd.y,0.0,1.0));
-    if exit < max(entry,0.0) { return vec4<f32>(sky,1.0); }
-    let start = ro + safe*(max(entry,0.0)+0.0001);
-    var p = vec3<i32>(floor(start));
+    if exit <= max(entry,0.0) { return vec4<f32>(sky,1.0); }
+    // Slab test has established a nonzero interval in the world. Snap the
+    // entry face exactly, rather than hoping an epsilon moves inside it.
+    var start = ro + safe*max(entry,0.0);
+    var entry_axis = 0u;
+    if lo.y > lo[entry_axis] { entry_axis=1u; }
+    if lo.z > lo[entry_axis] { entry_axis=2u; }
+    if entry >= 0.0 {
+        start[entry_axis] = select(256.0,0.0,safe[entry_axis]>0.0);
+    }
+    var p = vec3<i32>(select(ceil(start)-vec3<f32>(1.0),floor(start),safe>vec3<f32>(0.0)));
+    // Clamp only after a successful slab intersection.
+    if entry >= 0.0 { p=clamp(p,vec3<i32>(0),vec3<i32>(255)); }
     let step = vec3<i32>(sign(safe));
     let delta = abs(inv);
     var side = (vec3<f32>(p)+select(vec3<f32>(0.0),vec3<f32>(1.0),safe>vec3<f32>(0.0))-start)*inv;
     var normal = vec3<f32>(0.0,1.0,0.0);
+    if entry >= 0.0 { normal=vec3<f32>(0.0); normal[entry_axis]=-f32(step[entry_axis]); }
     for(var i=0u;i<800u;i++){
         if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(256)){break;}
         let region = p / 32;
         let empty_region = pages[32768u + u32(region.x + 8*(region.y + 8*region.z))] == 0u;
         let page = page_at(p);
-        if empty_region || page == 0u {
+        if cam.viewport.w < 0.5 && (empty_region || page == 0u) {
             // Advance to the next brick boundary. Reconstruct cell DDA there.
             let span = select(8,32,empty_region);
             let b = p / span;
@@ -66,7 +77,8 @@ fn material(p: vec3<i32>, page: u32) -> u32 {
             normal[axis]=-f32(step[axis]);
             continue;
         }
-        let m = material(p,page);
+        var m = 0u;
+        if page != 0u { m = material(p,page); }
         if m != 0u {
             var color = vec3<f32>(0.36,0.27,0.18);
             if m==1u {color=vec3<f32>(0.19,0.43,0.12);}
