@@ -13,3 +13,5 @@ cargo run --release --bin viewer
 Tab toggles free flight; WASD moves, Q/E descends/ascends, Shift boosts, scroll changes speed, 1–4 selects materials, left/right click removes/places, F2 toggles VSync if supported, Esc releases the mouse or exits. Space pauses orbit. `cargo run --release` still launches the CPU demo. Latest Gigascale changes await local verification. No streaming, saves, physics or true adaptive cell sizes yet.
 
 Adaptive Matter I controls: Z/X decrease/increase aligned edit cell size (1, 2, 4, 8 finest units). Coarse removal replaces the selected aligned cube; placement adds an adjacent aligned cube only if entirely empty. F3 toggles reference traversal. This update awaits local testing.
+
+Adaptive Matter II supersedes the previous brush scale: Z/X selects 0.25–8 m, starting at 1 m. The landscape keeps its physical size. Scroll down to slow flight for precision sculpting. GPU traversal now samples adaptive octree leaves. This prototype rebuilds the GPU arena after edits and awaits Windows validation.
