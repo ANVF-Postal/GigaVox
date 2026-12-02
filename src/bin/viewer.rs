@@ -68,6 +68,7 @@ async fn run() {
     let start = Instant::now();
     let mut report = Instant::now();
     let mut frames = 0u32;
+    let mut nodes=world.node_count();
     let mut orbit = true;
     let mut angle = 0.6f32;
     let mut last = Instant::now();
@@ -83,8 +84,9 @@ async fn run() {
     let mut material = 3u16;
     let mut vsync=true;
     let mut reference=false;
+    let mut brush=0u32;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; Esc: release mouse or exit");
+    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; Z/X: smaller/larger edit cell; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -118,6 +120,8 @@ async fn run() {
                                     surface.configure(&device,&config);
                                 },
                                 KeyCode::F3 => { reference=!reference; println!("Traversal: {}",if reference {"per-cell reference"} else {"hierarchical"}); },
+                                KeyCode::KeyZ => brush=brush.saturating_sub(1),
+                                KeyCode::KeyX => brush=(brush+1).min(3),
                                 KeyCode::Digit1 => material=1,
                                 KeyCode::Digit2 => material=2,
                                 KeyCode::Digit3 => material=3,
@@ -137,13 +141,25 @@ async fn run() {
                     else if let Some(hit)=picking::pick(&world,eye,direction(yaw,pitch),512.0) {
                         let edit=match button {
                             MouseButton::Left=>Some((hit.cell,0)),
-                            MouseButton::Right=>hit.previous.map(|p|(p,material)),
+                            MouseButton::Right=>hit.previous.and_then(|p| {
+                                // Move one coarse cell outward from the hit face.
+                                let origin=gigavox::cell_origin(hit.cell,brush)?;
+                                let edge=1i64<<brush;
+                                let mut dest=origin;
+                                for a in 0..3 {if p[a]!=hit.cell[a] {dest[a]+=(p[a]-hit.cell[a])*edge;}}
+                                if picking::inside(dest) {Some((dest,material))}else{None}
+                            }),
                             _=>None,
                         };
                         if let Some((p,m))=edit {
-                            if picking::inside(p) && (m==0 || world.get(p)==0) {
-                                if let Some(change)=pool.edit(p,m) {
-                                    world.set(p,m);
+                            let origin=gigavox::cell_origin(p,brush).unwrap();
+                            let edge=1i64<<brush;
+                            // Placement never overwrites existing material, including fine detail.
+                            let empty=(0..edge).all(|z|(0..edge).all(|y|(0..edge).all(|x|world.get([origin[0]+x,origin[1]+y,origin[2]+z])==0)));
+                            if picking::inside(origin) && (m==0 || empty) {
+                                if let Some(change)=pool.edit_cell(origin,brush,m) {
+                                    world.set_cell(origin,brush,m);
+                                    nodes=world.node_count();
                                     if let Some(slot)=change.slot {
                                         let start=slot*512;
                                         queue.write_buffer(&grid,(start*4) as u64,bytemuck::cast_slice(&pool.cells[start..start+512]));
@@ -183,7 +199,10 @@ async fn run() {
                     let right=forward.cross(Vec3::Y).normalize();
                     let up=right.cross(forward);
                     let selected=if free {picking::pick(&world,eye,forward,512.0)}else{None};
-                    let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|[h.cell[0] as f32,h.cell[1] as f32,h.cell[2] as f32,1.0]);
+                    let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|{
+                        let p=gigavox::cell_origin(h.cell,brush).unwrap();
+                        [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
+                    });
                     let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],eye.extend(0.0).to_array(),forward.extend(0.0).to_array(),right.extend(0.0).to_array(),up.extend(0.0).to_array(),selection];
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
                     let frame=match surface.get_current_texture() {
@@ -201,7 +220,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | brush {} | nodes {nodes} | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},1u32<<brush,pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
