@@ -75,8 +75,8 @@ async fn run() {
     let mut free = false;
     let mut captured = false;
     let mut keys = HashSet::new();
-    let mut eye = Vec3::new(128.0+angle.cos()*300.0,175.0,128.0+angle.sin()*300.0);
-    let initial = (Vec3::new(128.0,40.0,128.0)-eye).normalize();
+    let mut eye = Vec3::new((window_min[0]+2) as f32*128.0+angle.cos()*300.0,175.0,(window_min[1]+2) as f32*128.0+angle.sin()*300.0);
+    let initial = (Vec3::new((window_min[0]+2) as f32*128.0,40.0,(window_min[1]+2) as f32*128.0)-eye).normalize();
     let mut yaw = initial.z.atan2(initial.x);
     let mut pitch = initial.y.asin();
     let mut speed = 24.0f32;
@@ -109,8 +109,9 @@ async fn run() {
                                 },
                                 KeyCode::Tab => {
                                     free=!free; keys.clear();
+                                    if !free {pending=None; eye=Vec3::new((window_min[0]+2) as f32*128.0+angle.cos()*300.0,175.0,(window_min[1]+2) as f32*128.0+angle.sin()*300.0);}
                                     if free {
-                                        let f=(Vec3::new(128.0,40.0,128.0)-eye).normalize();
+                                        let f=(Vec3::new((window_min[0]+2) as f32*128.0,40.0,(window_min[1]+2) as f32*128.0)-eye).normalize();
                                         yaw=f.z.atan2(f.x); pitch=f.y.asin();
                                         captured=capture(&window);
                                     } else { release(&window); captured=false; }
@@ -121,7 +122,7 @@ async fn run() {
                                     config.present_mode=if vsync {wgpu::PresentMode::Fifo}else{wgpu::PresentMode::Immediate};
                                     surface.configure(&device,&config);
                                 },
-                                KeyCode::F4 => {streaming=!streaming;println!("Streaming: {streaming}");},
+                                KeyCode::F4 => {streaming=!streaming;if !streaming {pending=None;}println!("Streaming: {streaming}");},
                                 KeyCode::F3 => { reference=!reference; println!("Traversal: {}",if reference {"per-cell reference"} else {"hierarchical"}); },
                                 KeyCode::KeyZ => brush=brush.saturating_sub(1),
                                 KeyCode::KeyX => brush=(brush+1).min(5),
@@ -257,8 +258,8 @@ async fn run() {
                         }
                     } else {
                         if orbit {angle+=dt*0.25;}
-                        eye=Vec3::new(128.0+angle.cos()*300.0,175.0,128.0+angle.sin()*300.0);
-                        forward=(Vec3::new(128.0,40.0,128.0)-eye).normalize();
+                        eye=Vec3::new((window_min[0]+2) as f32*128.0+angle.cos()*300.0,175.0,(window_min[1]+2) as f32*128.0+angle.sin()*300.0);
+                        forward=(Vec3::new((window_min[0]+2) as f32*128.0,40.0,(window_min[1]+2) as f32*128.0)-eye).normalize();
                     }
                     // Keep the old window live while a worker generates only incoming tiles.
                     // Edits made during generation are replayed at commit time.
@@ -443,6 +444,19 @@ fn release(window:&winit::window::Window) { let _=window.set_cursor_grab(CursorG
 #[cfg(test)]
 mod brush_tests {
     use super::*;
+    #[test] fn journal_clips_and_restores_across_signed_tiles(){
+        let mut j=HashMap::new();
+        record_edit(&mut j,[-2,4,510],[2,8,514],3);
+        assert_eq!(j.len(),4);
+        let mut w=World::default();
+        for edits in j.values(){for &(lo,hi,m) in edits {w.fill_box(lo,hi,m);}}
+        for z in 509..515 {for x in -3..3 {
+            assert_eq!(w.get([x,4,z]),if (-2..2).contains(&x)&&(510..514).contains(&z){3}else{0});
+        }}
+        let subset=w.clone_window([0,1],[1,2]);
+        assert_eq!(subset.get([0,4,512]),3);
+        assert_eq!(subset.get([-1,4,512]),0);
+    }
     #[test] fn arena_growth_is_bounded(){
         assert_eq!(next_arena_words(8,32),Some(16));
         assert_eq!(next_arena_words(24,32),Some(32));
