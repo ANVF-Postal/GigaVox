@@ -13,11 +13,23 @@ pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit> {
     let inv=1.0/d;
     let t0=-origin*inv;
     let t1=(Vec3::splat(256.0)-origin)*inv;
-    let enter=t0.min(t1).max_element().max(0.0);
+    let lo=t0.min(t1);
+    let entry=lo.max_element();
+    let enter=entry.max(0.0);
     let exit=t0.max(t1).min_element().min(reach);
-    if exit<enter {return None;}
-    let start=origin+d*(enter+0.0001);
-    let mut p=start.floor().as_i64vec3().to_array();
+    if exit<=enter {return None;}
+    let mut start=origin+d*enter;
+    if entry>=0.0 {
+        let mut axis=0;
+        if lo[1]>lo[axis] {axis=1;}
+        if lo[2]>lo[axis] {axis=2;}
+        start[axis]=if d[axis]>0.0 {0.0}else{256.0};
+    }
+    let mut p=[0i64;3];
+    for a in 0..3 {
+        p[a]=if d[a]>0.0 {start[a].floor() as i64}else{start[a].ceil() as i64-1};
+        if entry>=0.0 {p[a]=p[a].clamp(0,255);}
+    }
     let step=d.signum().as_i64vec3().to_array();
     let mut side=[0.0;3];
     for a in 0..3 {side[a]=(p[a] as f32+if step[a]>0 {1.0}else{0.0}-start[a])*inv[a];}
@@ -29,7 +41,7 @@ pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit> {
         let mut axis=0;
         if side[1]<side[axis] {axis=1;}
         if side[2]<side[axis] {axis=2;}
-        if enter+0.0001+side[axis]>exit {break;}
+        if enter+side[axis]>exit {break;}
         p[axis]+=step[axis];
         side[axis]+=inv[axis].abs();
     }
@@ -44,6 +56,26 @@ mod tests {
         let hit=pick(&w,Vec3::new(-2.0,5.5,5.5),Vec3::X,20.0).unwrap();
         assert_eq!(hit.cell,[5,5,5]);assert_eq!(hit.previous,Some([4,5,5]));
         assert!(pick(&w,Vec3::new(-2.0,5.5,5.5),Vec3::X,4.0).is_none());
+    }
+    #[test] fn all_outer_faces_and_outward_ray() {
+        let mut w=World::default();
+        for a in 0..3 {
+            for high in [false,true] {
+                let mut pos=[10;3];pos[a]=if high {255}else{0};
+                w.set(pos,3);
+                let mut origin=Vec3::splat(10.5);
+                origin[a]=if high {300.0}else{-40.0};
+                let mut dir=Vec3::ZERO;dir[a]=if high {-1.0}else{1.0};
+                assert_eq!(pick(&w,origin,dir,100.0).unwrap().cell,pos);
+                assert!(pick(&w,origin,-dir,100.0).is_none());
+            }
+        }
+    }
+    #[test] fn grazing_high_face() {
+        let mut w=World::default();w.set([255,10,100],3);
+        let origin=Vec3::new(256.01,10.5,0.5);
+        let d=Vec3::new(-0.0001,0.0,1.0);
+        assert_eq!(pick(&w,origin,d,120.0).unwrap().cell,[255,10,100]);
     }
     #[test] fn negative_direction_and_inside() {
         let mut w=World::default();w.set([5,5,5],1);
