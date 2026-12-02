@@ -1,4 +1,10 @@
 use gigavox::World;
+const PAGE_COUNT:usize=64*32*64;
+fn indices(b:[i64;3])->Option<(usize,usize)> {
+    if !(-16..48).contains(&b[0]) || !(0..32).contains(&b[1]) || !(-16..48).contains(&b[2]) {return None;}
+    let x=(b[0]+16) as usize;let y=b[1] as usize;let z=(b[2]+16) as usize;
+    Some((x+64*(y+32*z),PAGE_COUNT+x/4+16*(y/4+8*(z/4))))
+}
 pub struct Update {pub page:usize,pub coarse:usize,pub ranges:Vec<std::ops::Range<usize>>}
 pub struct Pool {
     pub pages:Vec<u32>,
@@ -9,15 +15,14 @@ pub struct Pool {
 }
 impl Pool {
     pub fn from_world(w:&World)->Self {
-        let mut p=Self{pages:vec![0;32768+512],cells:vec![0],active:0,uniform:0,free:Vec::new()};
+        let mut p=Self{pages:vec![0;PAGE_COUNT+16*8*16],cells:vec![0],active:0,uniform:0,free:Vec::new()};
         for b in w.roots() {
-            if !b.iter().all(|&v|(0..32).contains(&v)){continue;}
-            let [x,y,z]=b.map(|v|v as usize);
+            let Some((page,coarse))=indices(b) else {continue;};
             let entry=w.encode_root(b,&mut p.cells);
-            p.pages[x+32*(y+32*z)]=entry;
+            p.pages[page]=entry;
             if entry!=0 {
                 p.active+=1;
-                p.pages[32768+x/4+8*(y/4+8*(z/4))]+=1;
+                p.pages[coarse]+=1;
                 if entry&0x8000_0000!=0 {p.uniform+=1;}
             }
         }
@@ -26,10 +31,7 @@ impl Pool {
     // Re-encode just one root. Reuse old child groups and previously freed groups.
     // Capacity is checked before mutating the cache, so failure is transactional.
     pub fn update_root(&mut self,w:&World,b:[i64;3],limit:usize)->Option<Update> {
-        if !b.iter().all(|&v|(0..32).contains(&v)){return None;}
-        let [x,y,z]=b.map(|v|v as usize);
-        let page=x+32*(y+32*z);
-        let coarse=32768+x/4+8*(y/4+8*(z/4));
+        let (page,coarse)=indices(b)?;
         let old=self.pages[page];
         fn branch(v:u32)->bool{v!=0 && v&0x8000_0000==0}
         fn collect(v:u32,cells:&[u32],out:&mut Vec<usize>){
@@ -84,9 +86,9 @@ impl Pool {
             1+cells[i..i+8].iter().map(|&c|count(c,cells)).sum::<usize>()
         }
         for &b in roots {
-            if !b.iter().all(|&v|(0..32).contains(&v)) || !seen.insert(b){return None;}
-            let [x,y,z]=b.map(|v|v as usize);
-            let old=count(self.pages[x+32*(y+32*z)],&self.cells);
+            if !seen.insert(b){return None;}
+            let (page,_)=indices(b)?;
+            let old=count(self.pages[page],&self.cells);
             let mut local=Vec::new();w.encode_root(b,&mut local);
             plans.push((local.len()/8,old,b));
         }
@@ -108,7 +110,7 @@ mod tests {
     use super::*;
     fn sample(p:&Pool,xyz:[usize;3])->u32 {
         let [x,y,z]=xyz;
-        let mut v=p.pages[x/32+32*(y/32+32*(z/32))];
+        let mut v=p.pages[indices([(x/32) as i64,(y/32) as i64,(z/32) as i64]).unwrap().0];
         for bit in (0..5).rev(){
             if v==0 || v&0x8000_0000!=0 {break;}
             let i=((x>>bit)&1)|(((y>>bit)&1)<<1)|(((z>>bit)&1)<<2);
@@ -116,19 +118,35 @@ mod tests {
         }
         v&0xffff
     }
+    #[test] fn signed_region_pages(){
+        let mut w=World::default();
+        w.set_cell([-512,0,-512],5,3);
+        w.set_cell([0,0,0],5,4);
+        w.set_cell([1504,0,1504],5,2);
+        let mut p=Pool::from_world(&w);
+        let (a,c)=indices([-16,0,-16]).unwrap();
+        assert_eq!(p.pages[a],0x80000003);
+        assert_eq!(p.pages[c],1);
+        assert_eq!(p.active(),3);
+        w.set_cell([-512,0,-512],5,0);
+        p.update_roots(&w,&[[-16,0,-16]],1024).unwrap();
+        assert_eq!(p.pages[a],0);assert_eq!(p.pages[c],0);
+        assert!(indices([-17,0,0]).is_none());
+        assert!(indices([48,0,0]).is_none());
+    }
     #[test] fn incremental_reuse_and_rejection(){
         let mut w=World::default();
         w.set_cell([0;3],5,3);
         w.set_cell([32,0,0],5,4);
         let mut p=Pool::from_world(&w);
-        let other=p.pages[1];
+        let other=p.pages[indices([1,0,0]).unwrap().0];
         w.set([7,9,11],0);
         assert!(p.update_root(&w,[0;3],1).is_none());
         assert_eq!(sample(&p,[7,9,11]),3);
         let u=p.update_root(&w,[0;3],1024).unwrap();
         assert_eq!(u.ranges.iter().map(|r|r.len()).sum::<usize>(),40);
         assert_eq!(sample(&p,[7,9,11]),0);
-        assert_eq!(p.pages[1],other);
+        assert_eq!(p.pages[indices([1,0,0]).unwrap().0],other);
         let high=p.cells.len();
         w.set([7,9,11],3);
         p.update_root(&w,[0;3],1024).unwrap();
