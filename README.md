@@ -17,3 +17,5 @@ Adaptive Matter I controls: Z/X decrease/increase aligned edit cell size (1, 2, 
 Adaptive Matter II supersedes the previous brush scale: Z/X selects 0.25–8 m, starting at 1 m. The landscape keeps its physical size. Scroll down to slow flight for precision sculpting. GPU traversal now samples adaptive octree leaves. This prototype rebuilds the GPU arena after edits and awaits Windows validation.
 
 Adaptive Matter III: title bar `edit N B` reports the raw GPU payload of the last successful edit. The GPU cache now updates only the affected root, with reusable node groups. Controls unchanged; Windows testing pending.
+
+Flexible construction: G toggles aligned/flexible mode. In flexible mode C/V decrease/increase tangential snap interval (minimum 0.25 m, effective maximum brush size). Z/X still adjusts brush size. Right-click attaches to the hit face without overwriting geometry; left-click removes inward from that face. Selection tint previews removal. Existing world bounds still apply. New update awaits local testing.
