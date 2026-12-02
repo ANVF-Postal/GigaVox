@@ -21,3 +21,5 @@ Adaptive Matter III: title bar `edit N B` reports the raw GPU payload of the las
 Flexible construction: G toggles aligned/flexible mode. In flexible mode C/V decrease/increase tangential snap interval (minimum 0.25 m, effective maximum brush size). Z/X still adjusts brush size. Right-click attaches to the hit face without overwriting geometry; left-click removes inward from that face. Selection tint previews removal. Existing world bounds still apply. New update awaits local testing.
 
 Beyond the Horizon I: explore a 512 × 512 m landscape with sixteen 128 m regions, including negative world coordinates. Title shows current camera region. All regions are generated at startup; outer boundaries and fixed residency still apply. Existing controls unchanged.
+
+Beyond the Horizon II: enter free flight with Tab and fly beyond the old island. F4 toggles automatic streaming; title shows Ready/Loading/Off. Terrain regenerates and accepted edits are replayed when returning during the same session. World window remains 512 m square; horizontal camera travel currently capped at ±32,768 m. Region swaps can hitch; disk saves and LOD are not implemented.
