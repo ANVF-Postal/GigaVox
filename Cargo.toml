@@ -1,0 +1,7 @@
+[package]
+name = "gigavox"
+version = "0.0.1"
+edition = "2021"
+description = "Experimental sparse voxel engine foundation"
+
+[dependencies]
