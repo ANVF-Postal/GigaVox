@@ -2,6 +2,8 @@ use std::{collections::HashSet, sync::Arc, time::Instant};
 use glam::Vec3;
 use winit::{event::{DeviceEvent, MouseButton, MouseScrollDelta}, window::CursorGrabMode};
 #[path = "../picking.rs"] mod picking;
+#[path = "../gpu_bricks.rs"] mod gpu_bricks;
+use gpu_bricks::Pool;
 use gigavox::World;
 use wgpu::util::DeviceExt;
 use winit::{event::{Event, WindowEvent, ElementState}, event_loop::EventLoop, keyboard::{KeyCode, PhysicalKey}, window::WindowBuilder};
@@ -28,19 +30,19 @@ async fn run() {
     if let Some(format) = caps.formats.iter().copied().find(|f| f.is_srgb()) { config.format = format; }
     surface.configure(&device, &config);
     let mut world = World::default();
-    for z in 0..32i64 { for x in 0..32i64 {
-        let h = (5.0 + 2.0*(x as f32*0.25).sin() + 2.0*(z as f32*0.23).cos()) as i64;
+    for z in 0..128i64 { for x in 0..128i64 {
+        let h = (15.0 + 8.0*(x as f32*0.065).sin() + 6.0*(z as f32*0.08).cos()) as i64;
         for y in 0..=h { world.set([x,y,z], if y==h {1} else {2}); }
     }}
-    for z in 12..20 { for x in 12..20 { for y in 8..15 {
-        if x==12 || x==19 || z==12 || z==19 || y==14 {
-            world.set([x,y,z], if y==14 {4} else {3});
+    for z in 60..68 { for x in 60..68 { for y in 30..40 {
+        if x==60 || x==67 || z==60 || z==67 || y==39 {
+            world.set([x,y,z], if y==39 {4} else {3});
         }
     }}}
-    let mut cells = Vec::<u32>::with_capacity(32*32*32);
-    for z in 0..32 { for y in 0..32 { for x in 0..32 { cells.push(world.get([x,y,z]) as u32); }}}
-    println!("CPU bricks: {}; GPU grid: {} bytes",world.brick_count(), cells.len()*4);
-    let grid = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("Grid"), contents:bytemuck::cast_slice(&cells), usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST});
+    let mut pool=Pool::from_world(&world);
+    println!("CPU bricks: {}; GPU brick pool: {} active / {} capacity; allocated GPU payload: {} bytes including page table",world.brick_count(),pool.active(),pool.capacity(),pool.bytes());
+    let grid = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("Brick pool"), contents:bytemuck::cast_slice(&pool.cells), usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST});
+    let pages = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("Page table"), contents:bytemuck::cast_slice(&pool.pages), usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST});
     let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:96,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {label:Some("Voxel DDA"),source:wgpu::ShaderSource::Wgsl(include_str!("../first_light.wgsl").into())});
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -52,6 +54,7 @@ async fn run() {
     let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {label:None,layout:&pipeline.get_bind_group_layout(0),entries:&[
         wgpu::BindGroupEntry {binding:0,resource:grid.as_entire_binding()},
         wgpu::BindGroupEntry {binding:1,resource:camera.as_entire_binding()},
+        wgpu::BindGroupEntry {binding:2,resource:pages.as_entire_binding()},
     ]});
     let start = Instant::now();
     let mut report = Instant::now();
@@ -63,13 +66,15 @@ async fn run() {
     let mut free = false;
     let mut captured = false;
     let mut keys = HashSet::new();
-    let mut eye = Vec3::new(16.0+angle.cos()*38.0,25.0,16.0+angle.sin()*38.0);
-    let initial = (Vec3::new(16.0,7.0,16.0)-eye).normalize();
+    let mut eye = Vec3::new(64.0+angle.cos()*150.0,100.0,64.0+angle.sin()*150.0);
+    let initial = (Vec3::new(64.0,18.0,64.0)-eye).normalize();
     let mut yaw = initial.z.atan2(initial.x);
     let mut pitch = initial.y.asin();
     let mut speed = 8.0f32;
     let mut material = 3u16;
-    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; Esc: release mouse or exit");
+    let mut vsync=true;
+    let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
+    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -91,12 +96,17 @@ async fn run() {
                                 KeyCode::Tab => {
                                     free=!free; keys.clear();
                                     if free {
-                                        let f=(Vec3::new(16.0,7.0,16.0)-eye).normalize();
+                                        let f=(Vec3::new(64.0,18.0,64.0)-eye).normalize();
                                         yaw=f.z.atan2(f.x); pitch=f.y.asin();
                                         captured=capture(&window);
                                     } else { release(&window); captured=false; }
                                 },
                                 KeyCode::Space if !free => orbit=!orbit,
+                                KeyCode::F2 if can_uncap && !minimized => {
+                                    vsync=!vsync;
+                                    config.present_mode=if vsync {wgpu::PresentMode::Fifo}else{wgpu::PresentMode::Immediate};
+                                    surface.configure(&device,&config);
+                                },
                                 KeyCode::Digit1 => material=1,
                                 KeyCode::Digit2 => material=2,
                                 KeyCode::Digit3 => material=3,
@@ -113,7 +123,7 @@ async fn run() {
                 },
                 WindowEvent::MouseInput {state:ElementState::Pressed,button,..} if free => {
                     if !captured { captured=capture(&window); }
-                    else if let Some(hit)=picking::pick(&world,eye,direction(yaw,pitch),64.0) {
+                    else if let Some(hit)=picking::pick(&world,eye,direction(yaw,pitch),256.0) {
                         let edit=match button {
                             MouseButton::Left=>Some((hit.cell,0)),
                             MouseButton::Right=>hit.previous.map(|p|(p,material)),
@@ -121,9 +131,20 @@ async fn run() {
                         };
                         if let Some((p,m))=edit {
                             if picking::inside(p) && (m==0 || world.get(p)==0) {
-                                world.set(p,m);
-                                let index=(p[0]+32*(p[1]+32*p[2])) as u64;
-                                queue.write_buffer(&grid,index*4,bytemuck::bytes_of(&(m as u32)));
+                                if let Some(change)=pool.edit(p,m) {
+                                    world.set(p,m);
+                                    if let Some((slot,offset))=change.cell {
+                                        queue.write_buffer(&grid,((slot*512+offset)*4) as u64,bytemuck::bytes_of(&(m as u32)));
+                                    }
+                                    if let Some(page)=change.page {
+                                        let entry=pool.pages[page];
+                                        if entry!=0 {
+                                            let start=(entry as usize-1)*512;
+                                            queue.write_buffer(&grid,(start*4) as u64,bytemuck::cast_slice(&pool.cells[start..start+512]));
+                                        }
+                                        queue.write_buffer(&pages,(page*4) as u64,bytemuck::bytes_of(&entry));
+                                    }
+                                } else { eprintln!("Brick pool capacity reached; edit rejected"); }
                             }
                         }
                     }
@@ -149,12 +170,12 @@ async fn run() {
                         }
                     } else {
                         if orbit {angle+=dt*0.25;}
-                        eye=Vec3::new(16.0+angle.cos()*38.0,25.0,16.0+angle.sin()*38.0);
-                        forward=(Vec3::new(16.0,7.0,16.0)-eye).normalize();
+                        eye=Vec3::new(64.0+angle.cos()*150.0,100.0,64.0+angle.sin()*150.0);
+                        forward=(Vec3::new(64.0,18.0,64.0)-eye).normalize();
                     }
                     let right=forward.cross(Vec3::Y).normalize();
                     let up=right.cross(forward);
-                    let selected=if free {picking::pick(&world,eye,forward,64.0)}else{None};
+                    let selected=if free {picking::pick(&world,eye,forward,256.0)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|[h.cell[0] as f32,h.cell[1] as f32,h.cell[2] as f32,1.0]);
                     let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},0.0],eye.extend(0.0).to_array(),forward.extend(0.0).to_array(),right.extend(0.0).to_array(),up.extend(0.0).to_array(),selection];
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
@@ -173,7 +194,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | speed {speed:.1} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | speed {speed:.1} | {} bricks | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},pool.active(),if vsync {"VSync"}else{"Uncapped"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
