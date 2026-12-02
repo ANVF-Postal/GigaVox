@@ -31,7 +31,7 @@ impl Pool {
         for (b,c) in w.bricks() {
             if !valid(b) {continue;}
             let (page,_,coarse)=address(b.map(|v|v*8));
-            let entry=match encode_uniform(c) {
+            let entry=match encode_uniform(&c) {
                 Some(e)=>e,
                 None=>{
                     let slot=p.free.pop().expect("initial capacity");
@@ -50,14 +50,23 @@ impl Pool {
     pub fn uniform(&self)->usize {self.uniform}
     pub fn bytes(&self)->usize {(self.pages.len()+self.cells.len())*4}
     pub fn edit(&mut self,p:Position,m:Material)->Option<Change>{
-        if !inside(p){return None;}
+        self.edit_cell(p,0,m)
+    }
+    pub fn edit_cell(&mut self,p:Position,level:u32,m:Material)->Option<Change>{
+        if !inside(p) || level>3{return None;}
         let (page,offset,coarse)=address(p);
         let old=self.pages[page];
         let old_slot=if old!=0 && old&UNIFORM==0 {Some(old as usize-1)}else{None};
         let mut data=[0u32;CELLS];
         if let Some(slot)=old_slot {data.copy_from_slice(&self.cells[slot*CELLS..(slot+1)*CELLS]);}
         else if old&UNIFORM!=0 {data.fill(old&0xffff);}
-        data[offset]=m as u32;
+        let edge=1usize<<level;
+        let x=(offset%8)/edge*edge;
+        let y=((offset/8)%8)/edge*edge;
+        let z=(offset/64)/edge*edge;
+        for dz in z..z+edge {for dy in y..y+edge {for dx in x..x+edge {
+            data[dx+8*(dy+8*dz)]=m as u32;
+        }}}
         let same=data.iter().all(|&v|v==data[0]);
         let (entry,slot)=if same {
             if let Some(s)=old_slot {self.free.push(s);}
@@ -85,6 +94,17 @@ mod tests {
         p.edit([1,2,3],0).unwrap();assert_eq!(p.active(),0);assert_eq!(p.pages[a.coarse],0);
         let b=p.edit([40,2,3],4).unwrap();assert_eq!(p.pages[b.page],slot);
         assert_eq!(p.cells[(slot as usize-1)*512..slot as usize*512].iter().filter(|&&v|v!=0).count(),1);
+    }
+    #[test] fn coarse_edit_matches_cpu() {
+        let mut w=World::default();let mut p=Pool::from_world(&w);
+        for (pos,level,m) in [([10,10,10],3,3),([10,10,10],1,0),([10,10,10],0,2),([10,10,10],3,4)] {
+            let c=p.edit_cell(pos,level,m).unwrap();w.set_cell(pos,level,m);
+            let entry=p.pages[c.page];
+            let actual:Vec<u32>=if entry==0 {vec![0;512]}else if entry&UNIFORM!=0 {vec![entry&0xffff;512]}else{
+                let start=(entry as usize-1)*512;p.cells[start..start+512].to_vec()
+            };
+            assert_eq!(actual,w.brick([1,1,1]).map(u32::from).to_vec());
+        }
     }
     #[test] fn uniform_split_and_merge(){
         let mut w=World::default();
