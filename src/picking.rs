@@ -2,7 +2,7 @@ use gigavox::{World,Position,AIR};
 use glam::Vec3;
 
 pub struct Hit { pub cell:Position, pub previous:Option<Position> }
-pub fn inside(p:Position)->bool { p.iter().all(|&v|(0..256).contains(&v)) }
+pub fn inside(p:Position)->bool { p.iter().all(|&v|(0..1024).contains(&v)) }
 
 /// Reference traversal for the bounded viewer grid, including entry from outside.
 pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit> {
@@ -12,7 +12,7 @@ pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit> {
     for a in 0..3 {if d[a].abs()<0.000001 {d[a]=if d[a]>=0.0 {0.000001}else{-0.000001};}}
     let inv=1.0/d;
     let t0=-origin*inv;
-    let t1=(Vec3::splat(256.0)-origin)*inv;
+    let t1=(Vec3::splat(1024.0)-origin)*inv;
     let lo=t0.min(t1);
     let entry=lo.max_element();
     let enter=entry.max(0.0);
@@ -23,18 +23,18 @@ pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit> {
         let mut axis=0;
         if lo[1]>lo[axis] {axis=1;}
         if lo[2]>lo[axis] {axis=2;}
-        start[axis]=if d[axis]>0.0 {0.0}else{256.0};
+        start[axis]=if d[axis]>0.0 {0.0}else{1024.0};
     }
     let mut p=[0i64;3];
     for a in 0..3 {
         p[a]=if d[a]>0.0 {start[a].floor() as i64}else{start[a].ceil() as i64-1};
-        if entry>=0.0 {p[a]=p[a].clamp(0,255);}
+        if entry>=0.0 {p[a]=p[a].clamp(0,1023);}
     }
     let step=d.signum().as_i64vec3().to_array();
     let mut side=[0.0;3];
     for a in 0..3 {side[a]=(p[a] as f32+if step[a]>0 {1.0}else{0.0}-start[a])*inv[a];}
     let mut previous=None;
-    for _ in 0..800 {
+    for _ in 0..3100 {
         if !inside(p) {break;}
         if world.get(p)!=AIR {return Some(Hit{cell:p,previous});}
         previous=Some(p);
@@ -61,10 +61,10 @@ mod tests {
         let mut w=World::default();
         for a in 0..3 {
             for high in [false,true] {
-                let mut pos=[10;3];pos[a]=if high {255}else{0};
+                let mut pos=[10;3];pos[a]=if high {1023}else{0};
                 w.set(pos,3);
                 let mut origin=Vec3::splat(10.5);
-                origin[a]=if high {300.0}else{-40.0};
+                origin[a]=if high {1068.0}else{-40.0};
                 let mut dir=Vec3::ZERO;dir[a]=if high {-1.0}else{1.0};
                 assert_eq!(pick(&w,origin,dir,100.0).unwrap().cell,pos);
                 assert!(pick(&w,origin,-dir,100.0).is_none());
@@ -72,10 +72,10 @@ mod tests {
         }
     }
     #[test] fn grazing_high_face() {
-        let mut w=World::default();w.set([255,10,100],3);
-        let origin=Vec3::new(256.01,10.5,0.5);
+        let mut w=World::default();w.set([1023,10,100],3);
+        let origin=Vec3::new(1024.01,10.5,0.5);
         let d=Vec3::new(-0.0001,0.0,1.0);
-        assert_eq!(pick(&w,origin,d,120.0).unwrap().cell,[255,10,100]);
+        assert_eq!(pick(&w,origin,d,120.0).unwrap().cell,[1023,10,100]);
     }
     #[test] fn negative_direction_and_inside() {
         let mut w=World::default();w.set([5,5,5],1);
