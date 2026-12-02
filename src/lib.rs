@@ -81,6 +81,29 @@ impl World {
         if matches!(node,Node::Leaf(AIR)){self.bricks.remove(&key);}
         true
     }
+    /// Fill a half-open box with maximal aligned octree cells.
+    /// Caller supplies valid, ordered bounds; returns roots touched.
+    pub fn fill_box(&mut self,lo:Position,hi:Position,m:Material)->Vec<Position>{
+        if (0..3).any(|a|lo[a]>=hi[a]){return Vec::new();}
+        fn fill(w:&mut World,p:Position,level:u32,lo:Position,hi:Position,m:Material){
+            let e=1i64<<level;
+            if (0..3).any(|a|p[a]>=hi[a] || p[a] as i128+e as i128<=lo[a] as i128){return;}
+            if (0..3).all(|a|p[a]>=lo[a] && p[a] as i128+e as i128<=hi[a] as i128){
+                w.set_cell(p,level,m);return;
+            }
+            if level==0{return;}
+            let h=e/2;
+            for i in 0..8 {
+                fill(w,[p[0]+(i&1)*h,p[1]+((i>>1)&1)*h,p[2]+((i>>2)&1)*h],level-1,lo,hi,m);
+            }
+        }
+        let a=root(lo);let b=root(hi.map(|v|v-1));
+        let mut touched=Vec::new();
+        for z in a[2]..=b[2]{for y in a[1]..=b[1]{for x in a[0]..=b[0]{
+            let r=[x,y,z];fill(self,r.map(|v|v*EDGE as i64),ROOT_LEVEL,lo,hi,m);touched.push(r);
+        }}}
+        touched
+    }
     pub fn leaf_level(&self,p:Position)->u32 {
         self.bricks.get(&root(p)).map_or(ROOT_LEVEL,|n|n.leaf_level(p,ROOT_LEVEL))
     }
@@ -149,6 +172,18 @@ mod tests {
         assert_eq!(w.node_count(),1);
         assert_eq!(w.leaf_level([-1,-1,-1]),5);
         assert!(!w.set_cell([0;3],6,1));
+    }
+    #[test]
+    fn unaligned_box_crosses_roots(){
+        let mut w=World::default();
+        let lo=[-3,29,30];let hi=[29,61,62];
+        let roots=w.fill_box(lo,hi,3);
+        assert_eq!(roots.len(),8);
+        for z in 29..63 {for y in 28..62 {for x in -4..30 {
+            let p=[x,y,z];
+            assert_eq!(w.get(p),if (0..3).all(|a|p[a]>=lo[a]&&p[a]<hi[a]){3}else{0});
+        }}}
+        w.fill_box(lo,hi,0);assert_eq!(w.brick_count(),0);
     }
     #[test]
     fn multiscale_alignment() {
