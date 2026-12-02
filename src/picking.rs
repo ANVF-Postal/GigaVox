@@ -2,17 +2,19 @@ use gigavox::{World,Position,AIR};
 use glam::Vec3;
 
 pub struct Hit { pub cell:Position, pub previous:Option<Position> }
-pub fn inside(p:Position)->bool { (-512..1536).contains(&p[0]) && (0..1024).contains(&p[1]) && (-512..1536).contains(&p[2]) }
+pub fn inside_window(p:Position,min:[i64;2])->bool { let p=[p[0]-(min[0]+1)*512,p[1],p[2]-(min[1]+1)*512]; (-512..1536).contains(&p[0]) && (0..1024).contains(&p[1]) && (-512..1536).contains(&p[2]) }
 
 /// Reference traversal for the bounded viewer grid, including entry from outside.
-pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit> {
+#[cfg(test)]
+pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit>{pick_window(world,origin,dir,reach,[-1,-1])}
+pub fn pick_window(world:&World,origin:Vec3,dir:Vec3,reach:f32,window:[i64;2])->Option<Hit> {
     if !origin.is_finite() || !dir.is_finite() || dir.length_squared()==0.0 || !reach.is_finite() || reach<0.0 {return None;}
     let mut d=dir.normalize();
     // Match shader's treatment of almost-parallel directions.
     for a in 0..3 {if d[a].abs()<0.000001 {d[a]=if d[a]>=0.0 {0.000001}else{-0.000001};}}
     let inv=1.0/d;
-    let min=Vec3::new(-512.0,0.0,-512.0);
-    let max=Vec3::new(1536.0,1024.0,1536.0);
+    let min=Vec3::new(window[0] as f32*512.0,0.0,window[1] as f32*512.0);
+    let max=min+Vec3::new(2048.0,1024.0,2048.0);
     let t0=(min-origin)*inv;
     let t1=(max-origin)*inv;
     let lo=t0.min(t1);
@@ -37,7 +39,7 @@ pub fn pick(world:&World,origin:Vec3,dir:Vec3,reach:f32)->Option<Hit> {
     for a in 0..3 {side[a]=(p[a] as f32+if step[a]>0 {1.0}else{0.0}-start[a])*inv[a];}
     let mut previous=None;
     for _ in 0..5200 {
-        if !inside(p) {break;}
+        if !inside_window(p,window) {break;}
         if world.get(p)!=AIR {return Some(Hit{cell:p,previous});}
         previous=Some(p);
         let mut axis=0;
