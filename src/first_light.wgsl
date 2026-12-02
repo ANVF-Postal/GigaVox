@@ -1,5 +1,5 @@
 @group(0) @binding(0) var<storage, read> cells: array<u32>;
-struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32> }
+struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32> }
 @group(0) @binding(1) var<uniform> cam: Camera;
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -11,6 +11,10 @@ fn material(p: vec3<i32>) -> u32 {
     return cells[u32(p.x + 32*(p.y + 32*p.z))];
 }
 @fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
+    let cross = abs(pos.xy-cam.viewport.xy*0.5);
+    if cam.viewport.z > 0.5 && ((cross.x < 1.0 && cross.y < 7.0) || (cross.y < 1.0 && cross.x < 7.0)) {
+        return vec4<f32>(1.0,1.0,1.0,1.0);
+    }
     let uv = (2.0*pos.xy-cam.viewport.xy)/cam.viewport.y;
     let rd = normalize(cam.forward.xyz + 0.7*(uv.x*cam.right.xyz-uv.y*cam.up.xyz));
     let ro = cam.eye.xyz;
@@ -40,6 +44,9 @@ fn material(p: vec3<i32>) -> u32 {
             if m==3u {color=vec3<f32>(0.56,0.59,0.63);}
             if m==4u {color=vec3<f32>(0.65,0.29,0.09);}
             let light = 0.35+0.65*max(dot(normal,normalize(vec3<f32>(0.6,1.0,0.4))),0.0);
+            if cam.selection.w > 0.5 && all(p == vec3<i32>(cam.selection.xyz)) {
+                color = mix(color,vec3<f32>(1.0,0.85,0.2),0.45);
+            }
             return vec4<f32>(color*light,1.0);
         }
         var axis=0u;
