@@ -13,3 +13,6 @@ Added Tab-toggle free flight, raw mouse look, WASD/E/Q, Shift boost, scroll spee
 
 ## Interactive sandbox validation — user report
 All 16 checks passed: compilation and unit tests, orbit, free flight, mouse look, WASD, vertical movement, boost, scroll speed, crosshair, selection tint, removal, placement, all materials, Escape capture release, Alt-Tab and resize. Reported 180 FPS at 1920x1017 on RTX 5090. No issues reported. FPS may be presentation-limited; this is not a GPU timing benchmark. Next: sparse GPU brick representation and hierarchical traversal.
+
+## Sparse GPU prototype
+128^3 bounded terrain, 8^3 bricks, 16^3 dense page table, GPU pool with 512 extra slots (bounded by page count), slot reuse and incremental updates. Empty brick traversal jumps to next brick boundary; CPU picking remains cell DDA. F2 toggles FIFO/Immediate if supported. Title shows active bricks and presentation mode; terminal reports reserved GPU payload. No GPU timestamps yet. Pool capacity exhaustion rejects edits; no streaming, mixed resolution or automatic pool growth yet. Build, shader and visual regression testing pending; check seams and grazing rays.
