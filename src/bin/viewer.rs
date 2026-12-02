@@ -5,6 +5,9 @@ use winit::{event::{DeviceEvent, MouseButton, MouseScrollDelta}, window::CursorG
 #[path = "../gpu_bricks.rs"] mod gpu_bricks;
 use gpu_bricks::Pool;
 use gigavox::World;
+use gigavox::material::MaterialRegistry;
+use gigavox::changes::{ChangeTracker, Fill};
+use gigavox::volume::Bounds;
 use wgpu::util::DeviceExt;
 use winit::{event::{Event, WindowEvent, ElementState}, event_loop::EventLoop, keyboard::{KeyCode, PhysicalKey}, window::WindowBuilder};
 
@@ -81,6 +84,8 @@ async fn run() {
     let mut pitch = initial.y.asin();
     let mut speed = 24.0f32;
     let mut material = 3u16;
+    let materials=MaterialRegistry::sandbox();
+    let mut changes=ChangeTracker::default();
     let mut vsync=true;
     let mut reference=false;
     let mut streaming=true;
@@ -165,6 +170,7 @@ async fn run() {
                                 let hi_root=hi.map(|v|(v-1).div_euclid(32));
                                 let mut previous_nodes=0;
                                 for z in lo_root[2]..=hi_root[2]{for y in lo_root[1]..=hi_root[1]{for x in lo_root[0]..=hi_root[0]{previous_nodes+=world.root_node_count([x,y,z]);}}}
+                                let change=changes.prepare(changes.current(),Fill{bounds:Bounds::new(origin,hi).expect("valid brush"),material:m}).expect("edit revision available");
                                 let roots=world.fill_box(origin,hi,m);
                                 let mut updates=pool.update_roots(&world,&roots,arena_words);
                                 let mut grew=false;
@@ -209,6 +215,7 @@ async fn run() {
                                 }
                                 if let Some(updates)=updates {
                                     nodes=nodes-previous_nodes+roots.iter().map(|&r|world.root_node_count(r)).sum::<usize>();
+                                    changes.publish(&change).expect("single-owner edit revision");
                                     record_edit(&mut journal,origin,hi,m);
                                     edit_bytes=0;
                                     if grew {
@@ -227,7 +234,7 @@ async fn run() {
                                             queue.write_buffer(&pages,(index*4) as u64,bytemuck::bytes_of(&pool.pages[index]));
                                         }
                                     }
-                                    println!("Edit: {} roots, origin {origin:?}, brush {:.2} m, material {m}, {edit_bytes} B uploaded",roots.len(),edge as f32/4.0);
+                                    println!("Edit revision {}: {} roots, origin {origin:?}, brush {:.2} m, material {m}, {edit_bytes} B uploaded",change.after.value(),roots.len(),edge as f32/4.0);
                                 } else {
                                     for (q,v) in old {world.set(q,v);}
                                     eprintln!("Adaptive arena device limit or allocation failure; edit rejected");
@@ -348,7 +355,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} | brush {:.2} m | {} | region ({}, {}) | stream {} | nodes {nodes} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | stream {} | nodes {nodes} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
