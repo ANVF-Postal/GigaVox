@@ -1,6 +1,6 @@
 # Roadmap
 1. First Light: Rust core and tests; GPU window, CPU reference traversal, GPU traversal, camera, lighting, editing, telemetry, release.
-2. Gigascale: adaptive hierarchy, compression, traversal benchmarks and LOD.
+2. Gigascale: larger procedural worlds, hierarchical storage and compression, true adaptive cell sizes, region-local addressing and LOD. Integrate lightweight diagnostics; defer comprehensive benchmarks until representative worlds exist.
 3. Beyond the Horizon: procedural generation, streaming, persistent edits.
 4. Creator: sandbox/editor, bulk operations, brush sizes, materials, imports.
 5. Matter in Motion: rigid bodies, destruction, debris.
