@@ -114,6 +114,33 @@ mod tests{
         }}}
         assert_eq!(tree.sample([-1,0,0],1),None);
     }
+    #[test]fn crystal_cache_preserves_samples_and_compresses(){
+        let object=crate::micro_demo::exhibit(glam::DVec3::ZERO);
+        let dense=crate::micro_demo::packed(&object);
+        let mut tree=MicroTree::build(64,&dense);
+        assert!(tree.words().len()<dense.len());
+        for (i,&v) in dense.iter().enumerate(){
+            let p=[(i%64) as i64,((i/64)%64) as i64,(i/4096) as i64];
+            assert_eq!(tree.sample(p,1).unwrap().0,v);
+        }
+        let mut edited=dense.clone();
+        for (i,v) in edited.iter_mut().enumerate().filter(|(i,v)|*i%19==0&&**v!=0){
+            let p=[(i%64) as i64,((i/64)%64) as i64,(i/4096) as i64];
+            *v=0;
+            assert!(tree.remove(p).unwrap().len()<=6);
+        }
+        for (i,&v) in edited.iter().enumerate(){
+            let p=[(i%64) as i64,((i/64)%64) as i64,(i/4096) as i64];
+            assert_eq!(tree.sample(p,1).unwrap().0,v);
+        }
+        let rebuilt=MicroTree::build(64,&edited);
+        for span in [2,4,8,16,32,64]{
+            for z in (0..64).step_by(span){for y in (0..64).step_by(span){for x in (0..64).step_by(span){
+                let p=[x as i64,y as i64,z as i64];
+                assert_eq!(tree.sample(p,span).unwrap().0,rebuilt.sample(p,span).unwrap().0);
+            }}}
+        }
+    }
     #[test]fn removal_updates_lod_and_only_changed_words(){
         let mut dense=vec![0;8usize.pow(3)];
         let p=[1,2,3];dense[index(8,[1,2,3])]=0xff112233;
