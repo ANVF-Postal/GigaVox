@@ -94,6 +94,27 @@ mod tests{
         assert_eq!(p.nodes,i.world.node_count());
         assert_eq!(i.pool.active(),2);
     }
+    #[test]fn staged_upload_reconstructs_complete_cache_without_changing_old_snapshot(){
+        let mut world=World::default();
+        world.set([-511,5,0],3);world.set([7,9,11],4);
+        let pool=Pool::from_window(&world,[-1,-1],4);
+        let old_nodes=pool.cells.clone();let old_pages=pool.pages.clone();
+        let mut incoming=World::default();
+        incoming.set([1537,5,0],2);incoming.set([1569,8,2],3);
+        let i=integrate(world,pool,incoming,EditJournal::new(),[-1,-1],4,[0,-1],4,2048);
+        let prepared=i.result.unwrap();
+        let mut staging=old_nodes.clone();staging.resize(i.pool.cells.len(),0);
+        let mut cursor=UploadCursor::new(prepared.ranges);
+        while !cursor.done(){
+            for range in cursor.take(17,2){staging[range.clone()].copy_from_slice(&i.pool.cells[range]);}
+        }
+        assert_eq!(staging,i.pool.cells);
+        let mut staging_pages=vec![0;i.pool.pages.len()];
+        for (dst,src) in staging_pages.chunks_mut(71).zip(i.pool.pages.chunks(71)){dst.copy_from_slice(src);}
+        assert_eq!(staging_pages,i.pool.pages);
+        assert_ne!(old_pages,staging_pages);
+        assert_ne!(old_nodes,staging);
+    }
     #[test]fn rejection_preserves_cpu_snapshot(){
         let mut world=World::default();world.set([7,9,11],4);
         let pool=Pool::from_window(&world,[-1,-1],4);
