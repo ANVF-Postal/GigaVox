@@ -22,7 +22,7 @@ fn shade(c:[u8;3],p:Position,seed:u64)->[u8;3]{
 }
 fn each_box(o:&mut VoxelObject,lo:DVec3,hi:DVec3,mut f:impl FnMut(&mut VoxelObject,Position,DVec3)){
     let bounds=o.volume().descriptor().bounds;
-    let l=lo.floor().as_i64vec3().to_array();let h=hi.ceil().as_i64vec3().to_array();
+    let l=lo.floor().to_array().map(|v|v as i64);let h=hi.ceil().to_array().map(|v|v as i64);
     let a=bounds.lo();let b=bounds.hi();
     for z in l[2].max(a[2])..h[2].min(b[2]){for y in l[1].max(a[1])..h[1].min(b[1]){for x in l[0].max(a[0])..h[0].min(b[0]){
         let p=[x,y,z];f(o,p,DVec3::new(x as f64+0.5,y as f64+0.5,z as f64+0.5));
