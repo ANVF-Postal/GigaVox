@@ -410,15 +410,8 @@ fn brush_origin(hit:&picking::Hit,brush:u32,snap:u32,aligned:bool,placing:bool)-
     Some(p)
 }
 // Terrain is evaluated in global coordinates, independent of region order.
-fn terrain_height(x:i64,z:i64)->i64 {
-    let (x,z)=(x as f64,z as f64);
-    let valley=((x-128.0-24.0*(z*0.035).sin())*0.009).sin().abs();
-    (14.0+valley*48.0+12.0*(x*0.037).sin()*(z*0.041).cos()+5.0*(x*0.12+z*0.07).sin()).clamp(5.0,95.0) as i64
-}
-fn tree_at(x:i64,z:i64)->bool {
-    let h=terrain_height(x,z);
-    h>18 && h<55 && (x*73+z*137+x*z*19).rem_euclid(307)==0
-}
+fn terrain_height(x:i64,z:i64)->i64 {gigavox::terrain::height(x,z)}
+fn tree_at(x:i64,z:i64)->bool {gigavox::terrain::tree_seed(x,z)}
 fn generate_region(world:&mut World,rx:i64,rz:i64){
     let (ox,oz)=(rx*128,rz*128);
     for z in oz..oz+128 {for x in ox..ox+128 {
