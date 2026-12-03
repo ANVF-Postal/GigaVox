@@ -10,6 +10,7 @@ pub mod terrain;
 pub mod micro_demo;
 pub mod micro_tree;
 pub mod artistry;
+pub mod residency;
 
 pub const EDGE: usize = 32;
 pub const ROOT_LEVEL: u32 = 5;
