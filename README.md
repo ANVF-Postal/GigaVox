@@ -1,0 +1,67 @@
+# GigaVox
+
+Experimental open-source multiresolution voxel engine and interactive sandbox/editor. Long-term goal: massive editable worlds, fine voxel assets, beautiful lighting and physically interactive matter, inspired by John Lin's demonstrations. Current implementation is an adaptive CPU octree world and packed GPU voxel raycaster.
+
+## Project documents
+- [Vision](VISION.md) — priorities and The Living Forest showcase.
+- [Architecture](ARCHITECTURE.md) — current baseline, proposed modular volume framework and historical decisions.
+- [Roadmap](ROADMAP.md) — dependency-driven milestones and acceptance gates.
+- [Design principles](DESIGN_PRINCIPLES.md) — invariants for future implementation.
+- [Research notebook](RESEARCH.md) — candidate techniques and experiments.
+- [Development log](DEVLOG.md) — implementation history and user validation.
+
+## Current development status
+Validated baseline through Micro Matter III: moving terrain window and session edit journal, independent compressed microvoxel exhibits up to 256³ per metre, non-destructive object detail settings. Living Light I direct shadows, AO and luminous material validated. Voxel Artistry I adds natural reference assets; validation pending. Disk saves, physics, fluids, terrain LOD and indirect illumination remain planned.
+
+## Windows setup
+Install Git, Rust via rustup (stable MSVC toolchain), and Visual Studio Build Tools with Desktop development with C++ and Windows SDK. VS Code with rust-analyzer is optional.
+
+```powershell
+cargo test
+cargo run --release --bin viewer
+```
+
+`cargo run --release` still launches the CPU demo.
+
+## Viewer controls
+| Control | Action |
+|---|---|
+| Tab | Toggle free flight |
+| WASD, Q/E | Move, descend/ascend |
+| Shift, scroll | Boost, adjust speed |
+| 1–5 | Select material (5 = luminous) |
+| Left/right click | Remove/place |
+| Z/X | Smaller/larger brush (0.25–8 m) |
+| G | Aligned/flexible brush |
+| C/V | Adjust tangential snapping in flexible mode |
+| F2 | Toggle VSync if supported |
+| F3 | Toggle reference traversal |
+| F4 | Toggle streaming (Horizon II) |
+| F5/F6 | Decrease/increase resident terrain width |
+| F7/F8/F9/F10 | Visit/rotate/hide or show/select next exhibit |
+| F11 | Cycle object detail |
+| H | Cycle sun shadow reach (off/64/256/1024 m) |
+| J | Cycle ambient occlusion ray count (0/2/4/8) |
+| K/L | Rotate sun azimuth / cycle elevation |
+| Space | Pause orbit |
+| Esc | Release mouse or exit |
+
+The title displays region, streaming status, edit bytes and other diagnostics. Streaming maintains a moving window of 128 m regions, adjustable from 2 to 16 regions per axis (256–2048 m width). Accepted edits are replayed when returning during the same running session; not saved to disk. Region swaps can hitch. The experimental `GIGAVOX_TIGHT_ARENA` environment variable removes initial arena headroom for growth testing.
+
+For previous milestone controls and validation details, see DEVLOG.md. The project is experimental; proposed capabilities are not claims of current functionality.
+
+Matter Framework II: CPU demo now includes a transformed local microvoxel object, optional color/normal channels and mass calculation. Viewer F5/F6 decrease/increase resident terrain width in two-tile increments (2–16 tiles per axis); F4 controls streaming. Title shows active and requested width; console reports resident geometry and arena usage. Larger settings may take longer to load and cause significant integration hitches. Object rendering and physics remain planned.
+
+Micro Matter I: F7 visits the independent crystal exhibit, F8 rotates it by 22.5 degrees, F9 toggles visibility. Left-click removes individual 1.5625 cm samples when aiming at the exhibit. Right-click does not place on the exhibit. Terrain generation v2 uses seeded gradient noise. Single demonstration asset remains resident; no physics, disk saves or multiple-object rendering yet. See [Lin research dossier](LIN_RESEARCH.md).
+
+Micro Matter II: three crystal exhibits at 32³, 64³ and 128³ per metre. F10 selects next, F7 visits selected, F8 rotates selected, F9 toggles all. Left-click carves nearest visible object and uploads one 4-byte packed sample. Title reports selected object. Dense asset arena is experimental; no compressed detail modes yet.
+
+Micro Matter III: sparse colored object hierarchy and 256^3 amber exhibit (3.90625 mm). F11 cycles Native, 32/m, 16/m, 8/m object detail; original samples and edits remain intact. Editing requires Native detail, or hide exhibits with F9 to edit terrain. F3 compares hierarchical vs reference traversal. Startup reports sparse and dense GPU payloads; object removals report sample/summary bytes uploaded. CPU source remains dense, terrain resolution unchanged.
+
+Living Light I: real-time hard sunlight shadows and short-range ray-sampled ambient occlusion query both terrain and independent objects. Use H/J to disable or adjust effects separately. K/L change sunlight direction; material 5 is self-emissive but does not illuminate neighboring surfaces yet. Default shadows 256 m and AO 2 rays. Range is bounded by loaded geometry. GPU validation and timing pending.
+
+Voxel Artistry I: six selectable exhibits (three crystals, branching tree, mossy rock, fern). F10 selects next, F7 visits selected. All natural assets share 15.625 mm pitch; tree has 4 m cubic bounds. Existing shadow/AO, local carving, rotation and object detail controls apply. Natural assets form a fixed demonstration garden; no world-wide detailed vegetation scatter or asset streaming yet. See roadmap for staged soft shadows, indirect illumination and temporal accumulation before path tracing.
+
+World Foundation I: incoming terrain is integrated into the existing GPU node arena, preserving overlapping roots; console reports worker time, integration time and node/page upload bytes. Full page table upload and main-thread integration remain, and GPU growth still requires a full node upload. No control changes. This is a preparatory scalability slice, not yet distance-based world LOD.
+
+World Foundation II: terrain integration/encoding now runs on a worker while the old GPU snapshot stays visible. Incoming data uploads in batches of at most 4 MiB/64 writes per redraw, then the new node/page buffers publish together. This retains a second GPU arena/page pair and copies the active node prefix on GPU each transition. Editing is temporarily paused during Integrating/Uploading (not Generating); F4 completes an in-flight handoff then stops. Console reports worker phase timings, GPU copy bytes and maximum upload batch CPU time. No visual or LOD changes; performance validation pending.
