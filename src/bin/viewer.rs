@@ -421,7 +421,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} ({}^3) | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,edges[active_exhibit],pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
@@ -529,6 +529,20 @@ fn release(window:&winit::window::Window) { let _=window.set_cursor_grab(CursorG
 #[cfg(test)]
 mod brush_tests {
     use super::*;
+    #[test] fn closest_object_and_terrain_occlusion(){
+        let mut world=World::default();
+        let a=micro_demo::crystal(2,DVec3::new(2.0,0.0,0.0),32);
+        let b=micro_demo::crystal(3,DVec3::ZERO,32);
+        let origin=Vec3::new(-2.0,0.05,0.25);
+        let direction=Vec3::X;
+        let objects=[a,b];
+        let (i,hit)=visible_object_hit(&objects,true,&world,origin,direction,[-1,-1],4).unwrap();
+        assert_eq!(i,1);
+        assert!(hit.distance_m<3.0);
+        world.fill_box([-4,0,0],[-3,1,2],3);
+        assert!(visible_object_hit(&objects,true,&world,origin,direction,[-1,-1],4).is_none());
+        assert!(visible_object_hit(&objects,false,&World::default(),origin,direction,[-1,-1],4).is_none());
+    }
     #[test] fn wgsl_parses_and_validates(){
         let source=include_str!("../first_light.wgsl");
         let module=naga::front::wgsl::parse_str(source).unwrap_or_else(|e|panic!("{}",e.emit_to_string(source)));
