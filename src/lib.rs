@@ -7,6 +7,7 @@ pub mod changes;
 pub mod attributes;
 pub mod objects;
 pub mod terrain;
+pub mod micro_demo;
 
 pub const EDGE: usize = 32;
 pub const ROOT_LEVEL: u32 = 5;
