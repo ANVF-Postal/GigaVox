@@ -11,6 +11,9 @@ use gigavox::changes::{ChangeTracker, Fill};
 use gigavox::volume::Bounds;
 use winit::{event::{Event, WindowEvent, ElementState}, event_loop::EventLoop, keyboard::{KeyCode, PhysicalKey}, window::WindowBuilder};
 
+const CAMERA_VECTORS:usize=22;
+const CAMERA_BYTES:u64=(CAMERA_VECTORS*16) as u64;
+
 fn main() {
     pollster::block_on(run());
 }
@@ -82,7 +85,7 @@ async fn run() {
     queue.write_buffer(&object_buffer,0,bytemuck::cast_slice(&object_data));
     println!("Micro Matter arena: {} bytes; F7 visit, F10 select next, F8 rotate selected, F9 toggle all",object_data.len()*4);
     drop(object_data);
-    let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:352,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:CAMERA_BYTES,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {label:Some("Voxel DDA"),source:wgpu::ShaderSource::Wgsl(include_str!("../first_light.wgsl").into())});
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label:Some("Raycast"),layout:None,
@@ -418,7 +421,7 @@ async fn run() {
                         let p=brush_origin(&h,brush,snap,aligned,false).unwrap_or(h.cell);
                         [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
                     });
-                    let mut data=[[0.0f32;4];22];
+                    let mut data=[[0.0f32;4];CAMERA_VECTORS];
                     data[..6].copy_from_slice(&[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],(eye*4.0).extend(-window_min[0] as f32*512.0).to_array(),forward.extend(-window_min[1] as f32*512.0).to_array(),right.extend(tiles as f32).to_array(),up.extend(0.0).to_array(),selection]);
                     for (i,obj) in exhibits.iter().enumerate(){
                         let pose=obj.pose();
@@ -588,6 +591,12 @@ mod brush_tests {
         let source=include_str!("../first_light.wgsl");
         let module=naga::front::wgsl::parse_str(source).unwrap_or_else(|e|panic!("{}",e.emit_to_string(source)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all()).validate(&module).expect("valid WGSL");
+        let (_,camera)=module.types.iter().find(|(_,ty)|ty.name.as_deref()==Some("Camera")).expect("Camera type");
+        let naga::TypeInner::Struct{members,span}=&camera.inner else{panic!("Camera must be a struct")};
+        assert_eq!(u64::from(*span),CAMERA_BYTES);
+        for (name,offset) in [("objects",96),("sun",288),("lighting",304),("lamp",320),("lamp_color",336)]{
+            assert_eq!(members.iter().find(|m|m.name.as_deref()==Some(name)).unwrap().offset,offset);
+        }
     }
     #[test] fn journal_clips_and_restores_across_signed_tiles(){
         let mut j=HashMap::new();
