@@ -82,7 +82,7 @@ async fn run() {
     queue.write_buffer(&object_buffer,0,bytemuck::cast_slice(&object_data));
     println!("Micro Matter arena: {} bytes; F7 visit, F10 select next, F8 rotate selected, F9 toggle all",object_data.len()*4);
     drop(object_data);
-    let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:288,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:352,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {label:Some("Voxel DDA"),source:wgpu::ShaderSource::Wgsl(include_str!("../first_light.wgsl").into())});
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label:Some("Raycast"),layout:None,
@@ -115,6 +115,16 @@ async fn run() {
     let mut speed = 24.0f32;
     let mut material = 3u16;
     let materials=MaterialRegistry::sandbox();
+    let lamp=materials.get(5).expect("luminous material");
+    let lamp_color=lamp.albedo;
+    let lamp_emission=lamp.emissive;
+    let shadow_ranges=[0.0f32,64.0,256.0,1024.0];
+    let mut shadow_level=2usize;
+    let ao_counts=[0u32,2,4,8];
+    let mut ao_level=1usize;
+    let mut sun_azimuth=35.0f32;
+    let elevations=[15.0f32,35.0,55.0,75.0];
+    let mut sun_elevation=2usize;
     let mut changes=ChangeTracker::default();
     let mut vsync=true;
     let mut reference=false;
@@ -123,7 +133,7 @@ async fn run() {
     let mut snap=0u32;
     let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
+    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -184,6 +194,11 @@ async fn run() {
                                 KeyCode::Digit2 => material=2,
                                 KeyCode::Digit3 => material=3,
                                 KeyCode::Digit4 => material=4,
+                                KeyCode::Digit5 => material=5,
+                                KeyCode::KeyH => {shadow_level=(shadow_level+1)%shadow_ranges.len();println!("Sun shadow range: {} m (0=off)",shadow_ranges[shadow_level]);},
+                                KeyCode::KeyJ => {ao_level=(ao_level+1)%ao_counts.len();println!("AO rays: {} (0=off)",ao_counts[ao_level]);},
+                                KeyCode::KeyK => {sun_azimuth=(sun_azimuth+45.0)%360.0;println!("Sun azimuth: {sun_azimuth:.0} deg");},
+                                KeyCode::KeyL => {sun_elevation=(sun_elevation+1)%elevations.len();println!("Sun elevation: {} deg",elevations[sun_elevation]);},
                                 _=>{}
                             }}
                         }
@@ -403,7 +418,7 @@ async fn run() {
                         let p=brush_origin(&h,brush,snap,aligned,false).unwrap_or(h.cell);
                         [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
                     });
-                    let mut data=[[0.0f32;4];18];
+                    let mut data=[[0.0f32;4];22];
                     data[..6].copy_from_slice(&[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],(eye*4.0).extend(-window_min[0] as f32*512.0).to_array(),forward.extend(-window_min[1] as f32*512.0).to_array(),right.extend(tiles as f32).to_array(),up.extend(0.0).to_array(),selection]);
                     for (i,obj) in exhibits.iter().enumerate(){
                         let pose=obj.pose();
@@ -416,6 +431,10 @@ async fn run() {
                         let span=if detail_caps[detail]==0{1}else{(edges[i]/detail_caps[detail]).max(1)};
                         data[j+3]=axis(DVec3::Z).extend(span as f32).to_array();
                     }
+                    data[18]=sun_direction(sun_azimuth,elevations[sun_elevation]).extend(0.0).to_array();
+                    data[19]=[shadow_ranges[shadow_level]*4.0,ao_counts[ao_level] as f32,8.0,0.75];
+                    data[20]=[lamp_emission[0],lamp_emission[1],lamp_emission[2],0.0];
+                    data[21]=[lamp_color[0],lamp_color[1],lamp_color[2],0.0];
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
                     let frame=match surface.get_current_texture() {
                         Ok(f)=>f,
@@ -432,7 +451,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} ({}^3) | detail {} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,edges[active_exhibit],detail_names[detail],pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} ({}^3) | detail {} | shadow {}m | AO {} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,edges[active_exhibit],detail_names[detail],shadow_ranges[shadow_level],ao_counts[ao_level],pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
@@ -447,6 +466,10 @@ async fn run() {
 // Placement touches the hit face exactly; tangential coordinates snap to
 // an independent grid. Flexible removal is anchored inward at the hit face.
 // Compare the CPU object hit to the first terrain cell's entry distance.
+fn sun_direction(azimuth:f32,elevation:f32)->Vec3{
+    let a=azimuth.to_radians();let e=elevation.to_radians();
+    Vec3::new(e.cos()*a.cos(),e.sin(),e.cos()*a.sin())
+}
 fn visible_object_hit(objects:&[VoxelObject],enabled:bool,world:&World,eye:Vec3,dir:Vec3,min:[i64;2],tiles:i64)->Option<(usize,ObjectHit)>{
     if !enabled{return None;}
     let (index,hit)=objects.iter().enumerate().filter_map(|(i,obj)|obj.raycast(eye.as_dvec3(),dir.as_dvec3(),512.0).map(|h|(i,h))).min_by(|a,b|a.1.distance_m.total_cmp(&b.1.distance_m))?;
@@ -553,6 +576,13 @@ mod brush_tests {
         world.fill_box([-4,0,0],[-3,1,2],3);
         assert!(visible_object_hit(&objects,true,&world,origin,direction,[-1,-1],4).is_none());
         assert!(visible_object_hit(&objects,false,&World::default(),origin,direction,[-1,-1],4).is_none());
+    }
+    #[test] fn sun_direction_is_normalized_and_above_horizon(){
+        for azimuth in [0.0,35.0,90.0,180.0,315.0]{for elevation in [15.0,35.0,55.0,75.0]{
+            let d=sun_direction(azimuth,elevation);
+            assert!((d.length()-1.0).abs()<1e-6);
+            assert!(d.y>0.0);
+        }}
     }
     #[test] fn wgsl_parses_and_validates(){
         let source=include_str!("../first_light.wgsl");
