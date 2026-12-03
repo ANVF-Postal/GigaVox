@@ -1,6 +1,7 @@
 @group(0) @binding(0) var<storage, read> cells: array<u32>;
 @group(0) @binding(2) var<storage, read> pages: array<u32>;
-struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32> }
+struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, object_origin: vec4<f32>, object_x: vec4<f32>, object_y: vec4<f32>, object_z: vec4<f32> }
+@group(0) @binding(3) var<storage,read> object_cells: array<u32>;
 @group(0) @binding(1) var<uniform> cam: Camera;
 
 @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
@@ -25,6 +26,58 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     }
     return vec2<u32>(v&0xffffu,1u<<level);
 }
+// Object-space ray parameter is in terrain finest units (0.25 m).
+// Object samples are 16 times finer; pose basis is local-to-world.
+fn micro_hit(eye:vec3<f32>,rd:vec3<f32>)->vec4<f32>{
+    let miss=vec4<f32>(0.0,0.0,0.0,-1.0);
+    if cam.object_origin.w<0.5{return miss;}
+    let rel=eye-cam.object_origin.xyz;
+    let o=16.0*vec3<f32>(dot(rel,cam.object_x.xyz),dot(rel,cam.object_y.xyz),dot(rel,cam.object_z.xyz));
+    var d=16.0*vec3<f32>(dot(rd,cam.object_x.xyz),dot(rd,cam.object_y.xyz),dot(rd,cam.object_z.xyz));
+    var enter=0.0;
+    var exit=1e20;
+    var axis=0u;
+    var face=vec3<f32>(0.0,1.0,0.0);
+    for(var a=0u;a<3u;a++){
+        if abs(d[a])<1e-7{
+            if o[a]<0.0||o[a]>=64.0{return miss;}
+            d[a]=0.0;
+        }else{
+            let t0=-o[a]/d[a];let t1=(64.0-o[a])/d[a];
+            let near=min(t0,t1);
+            if near>enter{enter=near;axis=a;face=vec3<f32>(0.0);face[a]=-sign(d[a]);}
+            exit=min(exit,max(t0,t1));
+        }
+    }
+    if exit<=enter{return miss;}
+    var start=o+d*enter;
+    if enter>0.0{start[axis]=select(64.0,0.0,d[axis]>0.0);}
+    var p=clamp(vec3<i32>(select(floor(start),ceil(start)-vec3<f32>(1.0),d<vec3<f32>(0.0))),vec3<i32>(0),vec3<i32>(63));
+    let step=vec3<i32>(sign(d));
+    var side=vec3<f32>(1e20);var delta=side;
+    for(var a=0u;a<3u;a++){
+        if d[a]!=0.0{side[a]= (f32(p[a])+select(0.0,1.0,d[a]>0.0)-start[a])/d[a];delta[a]=abs(1.0/d[a]);}
+    }
+    var t=enter;
+    for(var i=0u;i<195u;i++){
+        if any(p<vec3<i32>(0))||any(p>=vec3<i32>(64)){break;}
+        let v=object_cells[u32(p.x+64*(p.y+64*p.z))];
+        if v!=0u{
+            let rgb=vec3<f32>(f32(v&255u),f32((v>>8u)&255u),f32((v>>16u)&255u))/255.0;
+            let n=face.x*cam.object_x.xyz+face.y*cam.object_y.xyz+face.z*cam.object_z.xyz;
+            let light=0.35+0.65*max(dot(n,normalize(vec3<f32>(0.6,1.0,0.4))),0.0);
+            return vec4<f32>(rgb*light,t);
+        }
+        let next=min(side.x,min(side.y,side.z));
+        if enter+next>=exit{break;}
+        face=vec3<f32>(0.0);
+        for(var a=0u;a<3u;a++){
+            if side[a]<=next{p[a]+=step[a];side[a]+=delta[a];face[a]=-f32(step[a]);}
+        }
+        t=enter+next;
+    }
+    return miss;
+}
 @fragment fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let cross = abs(pos.xy-cam.viewport.xy*0.5);
     if cam.viewport.z > 0.5 && ((cross.x < 1.0 && cross.y < 7.0) || (cross.y < 1.0 && cross.x < 7.0)) {
@@ -33,6 +86,7 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     let uv = (2.0*pos.xy-cam.viewport.xy)/cam.viewport.y;
     let rd = normalize(cam.forward.xyz + 0.7*(uv.x*cam.right.xyz-uv.y*cam.up.xyz));
     // Translate the signed resident window to nonnegative shader-local coordinates.
+    let micro=micro_hit(cam.eye.xyz,rd);
     let offset=vec3<f32>(cam.eye.w,0.0,cam.forward.w);
     let n=i32(cam.right.w)*16;
     let extent=vec3<f32>(f32(n*32),1024.0,f32(n*32));
@@ -47,7 +101,7 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     let entry = max(max(lo.x,lo.y),lo.z);
     let exit = min(min(hi.x,hi.y),hi.z);
     let sky = mix(vec3<f32>(0.65,0.77,0.87),vec3<f32>(0.18,0.39,0.67),clamp(rd.y,0.0,1.0));
-    if exit <= max(entry,0.0) { return vec4<f32>(sky,1.0); }
+    if exit <= max(entry,0.0) { return vec4<f32>(select(sky,micro.xyz,micro.w>=0.0),1.0); }
     // Slab test has established a nonzero interval in the world. Snap the
     // entry face exactly, rather than hoping an epsilon moves inside it.
     var start = ro + safe*max(entry,0.0);
@@ -65,7 +119,9 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     var side = (vec3<f32>(p)+select(vec3<f32>(0.0),vec3<f32>(1.0),safe>vec3<f32>(0.0))-start)*inv;
     var normal = vec3<f32>(0.0,1.0,0.0);
     if entry >= 0.0 { normal=vec3<f32>(0.0); normal[entry_axis]=-f32(step[entry_axis]); }
+    var travel=max(entry,0.0);
     for(var i=0u;i<u32(n*64+1027);i++){
+        if micro.w>=0.0 && micro.w<=travel {return vec4<f32>(micro.xyz,1.0);}
         if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(extent)){break;}
         let region = p / 128;
         let empty_region = pages[u32(n*32*n + region.x + (n/4)*(region.y + 8*region.z))] == 0u;
@@ -81,6 +137,7 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
             if boundary.y<boundary[axis]{axis=1u;}
             if boundary.z<boundary[axis]{axis=2u;}
             let t=boundary[axis];
+            travel=max(entry,0.0)+t;
             let q=start+safe*t;
             var next=vec3<i32>(select(ceil(q)-vec3<f32>(1.0),floor(q),safe>vec3<f32>(0.0)));
             // Force progress on the crossed axis, even at floating-point boundaries.
@@ -106,10 +163,11 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
         var axis=0u;
         if side.y<side[axis]{axis=1u;}
         if side.z<side[axis]{axis=2u;}
+        travel=max(entry,0.0)+side[axis];
         p[axis]+=step[axis];
         side[axis]+=delta[axis];
         normal=vec3<f32>(0.0);
         normal[axis]=-f32(step[axis]);
     }
-    return vec4<f32>(sky,1.0);
+    return vec4<f32>(select(sky,micro.xyz,micro.w>=0.0),1.0);
 }
