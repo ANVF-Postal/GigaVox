@@ -394,8 +394,9 @@ async fn run() {
                                     }
                                     if let Some((staging,_))=&spare{
                                         let limit=(staging.size()/4) as usize;
+                                        let copy_bytes=pool.cells.len()*4;
                                         let mut copy=device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("Snapshot retained nodes")});
-                                        copy.copy_buffer_to_buffer(&grid,0,staging,0,(pool.cells.len()*4) as u64);
+                                        copy.copy_buffer_to_buffer(&grid,0,staging,0,copy_bytes as u64);
                                         queue.submit(Some(copy.finish()));
                                         let old=window_min;let old_tiles=tiles;
                                         // Only journal entries for incoming tiles can affect this job.
@@ -409,12 +410,13 @@ async fn run() {
                                             let _=tx.send(result);
                                         });
                                         integrating=Some((next,next_tiles,handoff_start,rx));
-                                        println!("Stream handoff dispatched: {:.2} ms CPU; staging {} MiB",handoff_start.elapsed().as_secs_f64()*1000.0,limit*4/1048576);
+                                        println!("Stream handoff dispatched: {:.2} ms CPU; GPU copy {copy_bytes} B; staging {} MiB nodes + {} B pages",handoff_start.elapsed().as_secs_f64()*1000.0,limit*4/1048576,page_words(MAX_TILES)*4);
                                     }else{
                                         eprintln!("Staging allocation failed; old world retained; streaming disabled");
                                         requested_tiles=tiles;streaming=false;
+                                        std::thread::spawn(move || drop(incoming));
                                     }
-                                }
+                                }else{std::thread::spawn(move || drop(incoming));}
                             },
                             Err(std::sync::mpsc::TryRecvError::Empty)=>pending=Some((next,next_tiles,rx)),
                             Err(std::sync::mpsc::TryRecvError::Disconnected)=>{eprintln!("Terrain generation worker disconnected");streaming=false;}
