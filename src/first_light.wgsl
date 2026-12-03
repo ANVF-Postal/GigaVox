@@ -9,7 +9,8 @@ struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: 
 }
 fn page_at(p: vec3<i32>) -> u32 {
     let b = p / 32;
-    return pages[u32(b.x + 64*(b.y + 32*b.z))];
+    let n=i32(cam.right.w)*16;
+    return pages[u32(b.x + n*(b.y + 32*b.z))];
 }
 // Return material and the edge of the terminal cell in finest units.
 fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
@@ -33,7 +34,8 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     let rd = normalize(cam.forward.xyz + 0.7*(uv.x*cam.right.xyz-uv.y*cam.up.xyz));
     // Translate the signed resident window to nonnegative shader-local coordinates.
     let offset=vec3<f32>(cam.eye.w,0.0,cam.forward.w);
-    let extent=vec3<f32>(2048.0,1024.0,2048.0);
+    let n=i32(cam.right.w)*16;
+    let extent=vec3<f32>(f32(n*32),1024.0,f32(n*32));
     let ro = cam.eye.xyz+offset;
     var safe = rd;
     for(var a=0u;a<3u;a++){ if abs(safe[a])<0.000001 { safe[a]=select(-0.000001,0.000001,safe[a]>=0.0); } }
@@ -63,10 +65,10 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     var side = (vec3<f32>(p)+select(vec3<f32>(0.0),vec3<f32>(1.0),safe>vec3<f32>(0.0))-start)*inv;
     var normal = vec3<f32>(0.0,1.0,0.0);
     if entry >= 0.0 { normal=vec3<f32>(0.0); normal[entry_axis]=-f32(step[entry_axis]); }
-    for(var i=0u;i<5200u;i++){
+    for(var i=0u;i<u32(n*64+1027);i++){
         if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(extent)){break;}
         let region = p / 128;
-        let empty_region = pages[131072u + u32(region.x + 16*(region.y + 8*region.z))] == 0u;
+        let empty_region = pages[u32(n*32*n + region.x + (n/4)*(region.y + 8*region.z))] == 0u;
         let page = page_at(p);
         let sampled=sample_cell(p,page);
         if cam.viewport.w < 0.5 && sampled.x == 0u && (empty_region || sampled.y>1u) {
