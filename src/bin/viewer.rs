@@ -1,6 +1,6 @@
 use std::{collections::{HashSet,HashMap}, sync::Arc, time::Instant};
 use glam::{Vec3,DVec3,DQuat};
-use gigavox::{micro_demo,objects::{Pose,VoxelObject,ObjectHit}};
+use gigavox::{micro_demo,micro_tree::MicroTree,objects::{Pose,VoxelObject,ObjectHit}};
 use winit::{event::{DeviceEvent, MouseButton, MouseScrollDelta}, window::CursorGrabMode};
 #[path = "../picking.rs"] mod picking;
 #[path = "../gpu_bricks.rs"] mod gpu_bricks;
@@ -56,7 +56,11 @@ async fn run() {
     println!("Reserved node arena: {} bytes",arena_words*4);
     let pages = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Page table"), size:(page_words(MAX_TILES)*4) as u64, usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
-    let edges=[64usize,128,32];
+    let edges=[64usize,256,32];
+    // 0 means native; other values cap samples per metre for every exhibit.
+    let detail_caps=[0usize,32,16,8];
+    let detail_names=["Native","32/m","16/m","8/m"];
+    let mut detail=0usize;
     let origins=std::array::from_fn::<_,3,_>(|i|{
         let x=128+3*i as i64;
         DVec3::new(x as f64,terrain_height(x,128) as f64+3.0,128.0)
@@ -65,13 +69,15 @@ async fn run() {
     let mut exhibit_angles=[0.45f64;3];
     let mut active_exhibit=0usize;
     let mut show_exhibit=true;
+    let mut trees=std::array::from_fn::<_,3,_>(|i|MicroTree::build(edges[i],&micro_demo::packed(&exhibits[i])));
     let mut offsets=[0usize;3];
     let mut object_data=Vec::<u32>::new();
     for (i,obj) in exhibits.iter().enumerate(){
         offsets[i]=object_data.len();
-        object_data.extend(micro_demo::packed(obj));
-        println!("Micro Matter object {}: {}^3, {:.4} mm pitch, {} GPU bytes",obj.id(),edges[i],1000.0/edges[i] as f64,edges[i].pow(3)*4);
+        object_data.extend_from_slice(trees[i].words());
+        println!("Micro Matter object {}: {}^3, {:.4} mm pitch, {} sparse GPU bytes vs {} dense bytes",obj.id(),edges[i],1000.0/edges[i] as f64,trees[i].words().len()*4,edges[i].pow(3)*4);
     }
+    assert!(object_data.len()<=max_arena_words && object_data.len()<=1<<24,"Object cache exceeds binding or exact offset limit");
     let object_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Independent microvoxel arena"),size:(object_data.len()*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     queue.write_buffer(&object_buffer,0,bytemuck::cast_slice(&object_data));
     println!("Micro Matter arena: {} bytes; F7 visit, F10 select next, F8 rotate selected, F9 toggle all",object_data.len()*4);
@@ -117,7 +123,7 @@ async fn run() {
     let mut snap=0u32;
     let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
+    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -163,6 +169,7 @@ async fn run() {
                                     exhibits[active_exhibit].set_pose(Pose::new(origins[active_exhibit],DQuat::from_rotation_y(exhibit_angles[active_exhibit])).unwrap());
                                 },
                                 KeyCode::F9 => {show_exhibit=!show_exhibit;},
+                                KeyCode::F11 => {detail=(detail+1)%detail_caps.len();println!("Object detail: {}; edits require Native or hidden objects",detail_names[detail]);},
                                 KeyCode::F10 => {active_exhibit=(active_exhibit+1)%exhibits.len();println!("Selected exhibit {} ({}^3); F7 visits",active_exhibit+1,edges[active_exhibit]);},
                                 KeyCode::F5 => {requested_tiles=(requested_tiles-2).max(2);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
                                 KeyCode::F6 => {requested_tiles=(requested_tiles+2).min(MAX_TILES);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
@@ -189,13 +196,15 @@ async fn run() {
                 },
                 WindowEvent::MouseInput {state:ElementState::Pressed,button,..} if free => {
                     if !captured { captured=capture(&window); }
+                    else if detail!=0 && show_exhibit {println!("Switch F11 to Native detail or hide exhibits (F9) before editing");}
                     else if let Some((i,h))=visible_object_hit(&exhibits,show_exhibit,&world,eye,direction(yaw,pitch),window_min,tiles){
                         if button==MouseButton::Left{
                             exhibits[i].set(h.cell,0).expect("valid picked sample");
-                            let index=offsets[i]+micro_demo::sample_index(edges[i],h.cell).expect("valid picked index");
-                            queue.write_buffer(&object_buffer,(index*4) as u64,bytemuck::bytes_of(&0u32));
+                            let changed=trees[i].remove(h.cell).expect("valid picked index");
+                            for &index in &changed{queue.write_buffer(&object_buffer,((offsets[i]+index)*4) as u64,bytemuck::bytes_of(&trees[i].words()[index]));}
+                            edit_bytes=changed.len()*4;
                             active_exhibit=i;
-                            println!("Object {}: microvoxel removed at {:?}; 4 B uploaded",exhibits[i].id(),h.cell);
+                            println!("Object {}: microvoxel removed at {:?}; {edit_bytes} B uploaded (sample and hierarchy summaries)",exhibits[i].id(),h.cell);
                         }
                     }
                     else if let Some(hit)=picking::pick_window(&world,eye*4.0,direction(yaw,pitch),2048.0,window_min,tiles) {
@@ -387,8 +396,9 @@ async fn run() {
                     }
                     let right=forward.cross(Vec3::Y).normalize();
                     let up=right.cross(forward);
-                    let object_hit=if free {visible_object_hit(&exhibits,show_exhibit,&world,eye,forward,window_min,tiles)}else{None};
-                    let selected=if free && object_hit.is_none() {picking::pick_window(&world,eye*4.0,forward,2048.0,window_min,tiles)}else{None};
+                    let editing=detail==0 || !show_exhibit;
+                    let object_hit=if free && editing {visible_object_hit(&exhibits,show_exhibit,&world,eye,forward,window_min,tiles)}else{None};
+                    let selected=if free && editing && object_hit.is_none() {picking::pick_window(&world,eye*4.0,forward,2048.0,window_min,tiles)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|{
                         let p=brush_origin(&h,brush,snap,aligned,false).unwrap_or(h.cell);
                         [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
@@ -403,7 +413,8 @@ async fn run() {
                         data[j]=(origin.as_vec3()*4.0).extend(if show_exhibit{1.0}else{0.0}).to_array();
                         data[j+1]=axis(DVec3::X).extend(edges[i] as f32).to_array();
                         data[j+2]=axis(DVec3::Y).extend(offsets[i] as f32).to_array();
-                        data[j+3]=axis(DVec3::Z).extend(0.0).to_array();
+                        let span=if detail_caps[detail]==0{1}else{(edges[i]/detail_caps[detail]).max(1)};
+                        data[j+3]=axis(DVec3::Z).extend(span as f32).to_array();
                     }
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
                     let frame=match surface.get_current_texture() {
@@ -421,7 +432,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} ({}^3) | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,edges[active_exhibit],pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} ({}^3) | detail {} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,edges[active_exhibit],detail_names[detail],pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
