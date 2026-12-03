@@ -1,7 +1,7 @@
 @group(0) @binding(0) var<storage, read> cells: array<u32>;
 @group(0) @binding(2) var<storage, read> pages: array<u32>;
 struct Object { origin:vec4<f32>, x:vec4<f32>, y:vec4<f32>, z:vec4<f32> }
-struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, objects:array<Object,3>, sun:vec4<f32>, lighting:vec4<f32>, lamp:vec4<f32>, lamp_color:vec4<f32> }
+struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, objects:array<Object,8>, sun:vec4<f32>, lighting:vec4<f32>, lamp:vec4<f32>, lamp_color:vec4<f32> }
 @group(0) @binding(3) var<storage,read> object_cells: array<u32>;
 @group(0) @binding(1) var<uniform> cam: Camera;
 
@@ -76,9 +76,10 @@ fn no_hit()->SurfaceHit{
 // Each object's samples per terrain unit and packed offset are explicit.
 fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object,reach:f32,reference:bool)->SurfaceHit{
     let miss=no_hit();
-    if obj.origin.w<0.5{return miss;}
+    if obj.origin.w<=0.0{return miss;}
     let edge=i32(obj.x.w);
-    let scale=f32(edge)*0.25;
+    // origin.w stores samples per terrain unit, zero for hidden objects.
+    let scale=obj.origin.w;
     let base=u32(obj.y.w);
     let rel=eye-obj.origin.xyz;
     let o=scale*vec3<f32>(dot(rel,obj.x.xyz),dot(rel,obj.y.xyz),dot(rel,obj.z.xyz));
@@ -232,7 +233,7 @@ fn scene_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,primary:bool)->SurfaceHit{
     let reference=primary && cam.viewport.w>=0.5;
     var nearest=no_hit();
     var limit=reach;
-    for(var j=0u;j<3u;j++){
+    for(var j=0u;j<min(u32(cam.sun.w),8u);j++){
         let h=object_hit(eye,rd,cam.objects[j],limit,reference);
         if h.t>=0.0 && h.t<limit{
             nearest=h;
@@ -247,7 +248,7 @@ fn scene_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,primary:bool)->SurfaceHit{
 // Secondary queries use the same geometry and never call the lighting routine.
 fn blocked(eye:vec3<f32>,rd:vec3<f32>,reach:f32)->bool{
     if terrain_hit(eye,rd,reach,false,false).t>=0.0{return true;}
-    for(var j=0u;j<3u;j++){
+    for(var j=0u;j<min(u32(cam.sun.w),8u);j++){
         if object_hit(eye,rd,cam.objects[j],reach,false).t>=0.0{return true;}
     }
     return false;
