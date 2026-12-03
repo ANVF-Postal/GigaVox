@@ -27,6 +27,41 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     }
     return vec2<u32>(v&0xffffu,1u<<level);
 }
+// Relative pointers are word offsets within each object's sparse tree.
+// Return packed color and aligned span, including empty-space spans.
+fn object_sample(p:vec3<i32>,edge:i32,base:u32,min_span:i32)->vec2<u32>{
+    var span=edge;
+    var node=base;
+    loop{
+        let ptr=base+object_cells[node];
+        let color=object_cells[node+1u];
+        if color==0u || span<=min_span{return vec2<u32>(color,u32(span));}
+        if span==4{
+            let q=p%vec3<i32>(4);
+            if min_span==2{
+                let start=(q/2)*2;
+                var sum=vec3<u32>(0u);
+                var count=0u;
+                for(var i=0u;i<8u;i++){
+                    let c=start+vec3<i32>(i32(i&1u),i32((i>>1u)&1u),i32((i>>2u)&1u));
+                    let v=object_cells[ptr+u32(c.x+4*(c.y+4*c.z))];
+                    if v!=0u{
+                        sum+=vec3<u32>(v&255u,(v>>8u)&255u,(v>>16u)&255u);
+                        count+=1u;
+                    }
+                }
+                if count==0u{return vec2<u32>(0u,2u);}
+                let rgb=sum/count;
+                return vec2<u32>(0xff000000u|rgb.x|(rgb.y<<8u)|(rgb.z<<16u),2u);
+            }
+            return vec2<u32>(object_cells[ptr+u32(q.x+4*(q.y+4*q.z))],1u);
+        }
+        span/=2;
+        let q=(p/span)&vec3<i32>(1);
+        node=ptr+u32(2*(q.x+2*q.y+4*q.z));
+    }
+    return vec2<u32>(0u,1u);
+}
 // Object-space ray parameter is in terrain finest units (0.25 m).
 // Each object's samples per terrain unit and packed offset are explicit.
 fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object)->vec4<f32>{
@@ -58,27 +93,41 @@ fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object)->vec4<f32>{
     if enter>0.0{start[axis]=select(f32(edge),0.0,d[axis]>0.0);}
     var p=clamp(vec3<i32>(select(floor(start),ceil(start)-vec3<f32>(1.0),d<vec3<f32>(0.0))),vec3<i32>(0),vec3<i32>(edge-1));
     let step=vec3<i32>(sign(d));
-    var side=vec3<f32>(1e20);var delta=side;
-    for(var a=0u;a<3u;a++){
-        if d[a]!=0.0{side[a]= (f32(p[a])+select(0.0,1.0,d[a]>0.0)-start[a])/d[a];delta[a]=abs(1.0/d[a]);}
-    }
+    let min_span=max(1,i32(obj.z.w));
     var t=enter;
     for(var i=0u;i<u32(edge*3+3);i++){
         if any(p<vec3<i32>(0))||any(p>=vec3<i32>(edge)){break;}
-        let v=object_cells[base+u32(p.x+edge*(p.y+edge*p.z))];
+        let sample=object_sample(p,edge,base,min_span);
+        let v=sample.x;
         if v!=0u{
             let rgb=vec3<f32>(f32(v&255u),f32((v>>8u)&255u),f32((v>>16u)&255u))/255.0;
             let n=face.x*obj.x.xyz+face.y*obj.y.xyz+face.z*obj.z.xyz;
             let light=0.35+0.65*max(dot(n,normalize(vec3<f32>(0.6,1.0,0.4))),0.0);
             return vec4<f32>(rgb*light,t);
         }
+        // F3 uses fine cell steps as a reference in native detail.
+        let span=select(i32(sample.y),min_span,cam.viewport.w>=0.5);
+        let block=p/span;
+        var side=vec3<f32>(1e20);
+        for(var a=0u;a<3u;a++){
+            if d[a]!=0.0{
+                let boundary=f32(block[a]*span+select(0,span,d[a]>0.0));
+                side[a]=(boundary-start[a])/d[a];
+            }
+        }
         let next=min(side.x,min(side.y,side.z));
         if enter+next>=exit{break;}
+        let at=start+d*next;
+        var q=vec3<i32>(select(floor(at),ceil(at)-vec3<f32>(1.0),d<vec3<f32>(0.0)));
         face=vec3<f32>(0.0);
         for(var a=0u;a<3u;a++){
-            if side[a]<=next{p[a]+=step[a];side[a]+=delta[a];face[a]=-f32(step[a]);}
+            if side[a]<=next{
+                q[a]=select(block[a]*span-1,(block[a]+1)*span,step[a]>0);
+                face[a]=-f32(step[a]);
+            }
         }
-        t=enter+next;
+        p=q;
+        t=max(t,enter+next);
     }
     return miss;
 }
