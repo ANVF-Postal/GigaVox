@@ -5,7 +5,7 @@ pub const EDGE:usize=64;
 pub fn exhibit(position:DVec3)->VoxelObject{crystal(1,position,64)}
 /// A one-metre asset at a selected power-of-two resolution.
 pub fn crystal(id:u64,position:DVec3,edge:usize)->VoxelObject{
-    assert!([32,64,128].contains(&edge));
+    assert!([32,64,128,256].contains(&edge));
     let desc=Descriptor{bounds:Bounds::new([0;3],[edge as i64;3]).unwrap(),pitch:Pitch::new(edge as u32).unwrap(),frame:Frame::Local(id)};
     let volume=DenseVolume::new(desc,edge.pow(3)*2).unwrap();
     let pose=Pose::new(position,DQuat::from_rotation_y(0.45)).unwrap();
@@ -33,7 +33,7 @@ pub fn crystal(id:u64,position:DVec3,edge:usize)->VoxelObject{
 }
 /// X-major index for the zero-based cubic demonstration volumes.
 pub fn sample_index(edge:usize,p:[i64;3])->Option<usize>{
-    if ![32,64,128].contains(&edge)||p.iter().any(|&v|v<0||v>=edge as i64){return None;}
+    if ![32,64,128,256].contains(&edge)||p.iter().any(|&v|v<0||v>=edge as i64){return None;}
     let [x,y,z]=p.map(|v|v as usize);
     Some(x+edge*(y+edge*z))
 }
