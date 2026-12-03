@@ -11,7 +11,7 @@ Experimental open-source multiresolution voxel engine and interactive sandbox/ed
 - [Development log](DEVLOG.md) — implementation history and user validation.
 
 ## Current development status
-Validated baseline through Micro Matter III: moving terrain window and session edit journal, independent compressed microvoxel exhibits up to 256³ per metre, non-destructive object detail settings. Living Light I adds direct shadows, AO and luminous material; validation pending. Disk saves, physics, fluids, terrain LOD and indirect illumination remain planned.
+Validated baseline through Micro Matter III: moving terrain window and session edit journal, independent compressed microvoxel exhibits up to 256³ per metre, non-destructive object detail settings. Living Light I direct shadows, AO and luminous material validated. Voxel Artistry I adds natural reference assets; validation pending. Disk saves, physics, fluids, terrain LOD and indirect illumination remain planned.
 
 ## Windows setup
 Install Git, Rust via rustup (stable MSVC toolchain), and Visual Studio Build Tools with Desktop development with C++ and Windows SDK. VS Code with rust-analyzer is optional.
@@ -59,3 +59,5 @@ Micro Matter II: three crystal exhibits at 32³, 64³ and 128³ per metre. F10 s
 Micro Matter III: sparse colored object hierarchy and 256^3 amber exhibit (3.90625 mm). F11 cycles Native, 32/m, 16/m, 8/m object detail; original samples and edits remain intact. Editing requires Native detail, or hide exhibits with F9 to edit terrain. F3 compares hierarchical vs reference traversal. Startup reports sparse and dense GPU payloads; object removals report sample/summary bytes uploaded. CPU source remains dense, terrain resolution unchanged.
 
 Living Light I: real-time hard sunlight shadows and short-range ray-sampled ambient occlusion query both terrain and independent objects. Use H/J to disable or adjust effects separately. K/L change sunlight direction; material 5 is self-emissive but does not illuminate neighboring surfaces yet. Default shadows 256 m and AO 2 rays. Range is bounded by loaded geometry. GPU validation and timing pending.
+
+Voxel Artistry I: six selectable exhibits (three crystals, branching tree, mossy rock, fern). F10 selects next, F7 visits selected. All natural assets share 15.625 mm pitch; tree has 4 m cubic bounds. Existing shadow/AO, local carving, rotation and object detail controls apply. Natural assets form a fixed demonstration garden; no world-wide detailed vegetation scatter or asset streaming yet. See roadmap for staged soft shadows, indirect illumination and temporal accumulation before path tracing.
