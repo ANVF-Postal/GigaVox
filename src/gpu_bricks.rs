@@ -10,6 +10,12 @@ fn indices_at(b:[i64;3],min:[i64;2],tiles:i64)->Option<(usize,usize)> {
     Some((x+n*(y+32*z),n*32*n+x/4+(n/4)*(y/4+8*(z/4))))
 }
 pub struct Update {pub page:usize,pub coarse:usize,pub ranges:Vec<std::ops::Range<usize>>}
+/// A preflighted transition; no live cache changes until commit.
+pub struct WindowPlan{
+    pages:Vec<u32>, freed:Vec<usize>, incoming:Vec<[i64;3]>,
+    min:[i64;2], tiles:i64, active:usize, uniform:usize,
+    pub required_words:usize, pub retained:usize, pub departing:usize,
+}
 pub struct Pool {
     pub pages:Vec<u32>,
     pub cells:Vec<u32>,
@@ -35,6 +41,60 @@ impl Pool {
             }
         }
         p
+    }
+    /// Remap page entries for overlapping roots, preserving their arena offsets.
+    /// Count incoming allocation needs before modifying the live cache.
+    pub fn plan_window(&self,world:&World,incoming:&World,min:[i64;2],tiles:i64)->Option<WindowPlan>{
+        if !(2..=MAX_TILES).contains(&tiles){return None;}
+        let mut plan=WindowPlan{pages:vec![0;page_words(tiles)],freed:Vec::new(),incoming:Vec::new(),min,tiles,active:0,uniform:0,required_words:0,retained:0,departing:0};
+        fn collect(v:u32,cells:&[u32],out:&mut Vec<usize>){
+            if v!=0 && v&0x8000_0000==0{
+                let i=v as usize-1;out.push(i);
+                for &c in &cells[i..i+8]{collect(c,cells,out);}
+            }
+        }
+        for b in world.roots(){
+            let (old,_)=indices_at(b,self.min,self.tiles)?;
+            let entry=self.pages[old];
+            if let Some((page,coarse))=indices_at(b,min,tiles){
+                if entry!=0{
+                    plan.pages[page]=entry;plan.pages[coarse]+=1;plan.active+=1;plan.retained+=1;
+                    if entry&0x8000_0000!=0{plan.uniform+=1;}
+                }
+            }else{
+                collect(entry,&self.cells,&mut plan.freed);
+                plan.departing+=1;
+            }
+        }
+        let mut groups=0usize;
+        for b in incoming.roots(){
+            let (page,_)=indices_at(b,min,tiles)?;
+            if indices_at(b,self.min,self.tiles).is_some()||plan.pages[page]!=0{return None;}
+            groups=groups.checked_add(incoming.root_node_count(b).saturating_sub(1)/8)?;
+            plan.incoming.push(b);
+        }
+        let extra=groups.saturating_sub(self.free.len()+plan.freed.len());
+        plan.required_words=self.cells.len().checked_add(extra.checked_mul(8)?)?;
+        Some(plan)
+    }
+    /// Apply a plan against the unchanged source and incoming worlds.
+    /// Only incoming node groups need uploading; pages are remapped as a batch.
+    pub fn commit_window(&mut self,plan:WindowPlan,incoming:&World,limit:usize)->Option<Vec<std::ops::Range<usize>>>{
+        if plan.required_words>limit{return None;}
+        self.pages=plan.pages;self.free.extend(plan.freed);
+        self.min=plan.min;self.tiles=plan.tiles;self.active=plan.active;self.uniform=plan.uniform;
+        let mut ranges=Vec::new();
+        for b in plan.incoming{
+            let u=self.update_root(incoming,b,limit).expect("window allocation preflight");
+            ranges.extend(u.ranges);
+        }
+        ranges.sort_unstable_by_key(|r|r.start);
+        let mut merged:Vec<std::ops::Range<usize>>=Vec::new();
+        for r in ranges{
+            if let Some(last)=merged.last_mut(){if last.end==r.start{last.end=r.end;continue;}}
+            merged.push(r);
+        }
+        Some(merged)
     }
     // Re-encode just one root. Reuse old child groups and previously freed groups.
     // Capacity is checked before mutating the cache, so failure is transactional.
@@ -126,6 +186,41 @@ mod tests {
             v=p.cells[v as usize-1+i];
         }
         v&0xffff
+    }
+    #[test] fn remap_preserves_overlap_and_reuses_departing_groups(){
+        let mut w=World::default();
+        w.set([-511,5,0],3);w.set([7,9,11],4);
+        let mut p=Pool::from_window(&w,[-1,-1],4);
+        let entry=p.pages[indices_at([0,0,0],[-1,-1],4).unwrap().0];
+        let high=p.cells.len();
+        let mut incoming=World::default();incoming.set([1537,5,0],2);
+        let plan=p.plan_window(&w,&incoming,[0,-1],4).unwrap();
+        assert_eq!(plan.retained,1);assert_eq!(plan.departing,1);
+        assert_eq!(plan.required_words,high);
+        assert!(p.commit_window(plan,&incoming,high-1).is_none());
+        assert_eq!(p.pages[indices_at([0,0,0],[-1,-1],4).unwrap().0],entry);
+        let plan=p.plan_window(&w,&incoming,[0,-1],4).unwrap();
+        let changed=p.commit_window(plan,&incoming,high).unwrap();
+        assert_eq!(p.cells.len(),high);
+        assert_eq!(p.pages[indices_at([0,0,0],[0,-1],4).unwrap().0],entry);
+        assert_eq!(changed.iter().map(|r|r.len()).sum::<usize>(),40);
+        w.retain_window([0,-1],[4,3]);w.merge_region(incoming);
+        assert_eq!(w.get([-511,5,0]),0);assert_eq!(w.get([7,9,11]),4);assert_eq!(w.get([1537,5,0]),2);
+        let reference=Pool::from_window(&w,[0,-1],4);
+        assert_eq!(p.active(),reference.active());assert_eq!(p.uniform(),reference.uniform());
+        let read=|pool:&Pool,xyz:[i64;3]|{
+            let b=xyz.map(|v|v.div_euclid(32));
+            let mut v=pool.pages[indices_at(b,[0,-1],4).unwrap().0];
+            for bit in (0..5).rev(){
+                if v==0||v&0x8000_0000!=0{break;}
+                let i=((xyz[0]>>bit)&1)|(((xyz[1]>>bit)&1)<<1)|(((xyz[2]>>bit)&1)<<2);
+                v=pool.cells[v as usize-1+i as usize];
+            }
+            v&0xffff
+        };
+        for x in [0,7,8,1536,1537,1538]{for y in 0..12{for z in 0..12{
+            assert_eq!(read(&p,[x,y,z]),read(&reference,[x,y,z]));
+        }}}
     }
     #[test] fn variable_window_pages(){
         for tiles in [2,4,8,16]{
