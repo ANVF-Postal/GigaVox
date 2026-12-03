@@ -6,6 +6,7 @@ pub mod material;
 pub mod changes;
 pub mod attributes;
 pub mod objects;
+pub mod terrain;
 
 pub const EDGE: usize = 32;
 pub const ROOT_LEVEL: u32 = 5;
