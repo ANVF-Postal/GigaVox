@@ -45,3 +45,5 @@ The title displays region, streaming status, edit bytes and other diagnostics. S
 For previous milestone controls and validation details, see DEVLOG.md. The project is experimental; proposed capabilities are not claims of current functionality.
 
 Matter Framework II: CPU demo now includes a transformed local microvoxel object, optional color/normal channels and mass calculation. Viewer F5/F6 decrease/increase resident terrain width in two-tile increments (2–16 tiles per axis); F4 controls streaming. Title shows active and requested width; console reports resident geometry and arena usage. Larger settings may take longer to load and cause significant integration hitches. Object rendering and physics remain planned.
+
+Micro Matter I: F7 visits the independent crystal exhibit, F8 rotates it by 22.5 degrees, F9 toggles visibility. Left-click removes individual 1.5625 cm samples when aiming at the exhibit. Right-click does not place on the exhibit. Terrain generation v2 uses seeded gradient noise. Single demonstration asset remains resident; no physics, disk saves or multiple-object rendering yet. See [Lin research dossier](LIN_RESEARCH.md).
