@@ -4,6 +4,8 @@ use std::collections::HashMap;
 pub mod volume;
 pub mod material;
 pub mod changes;
+pub mod attributes;
+pub mod objects;
 
 pub const EDGE: usize = 32;
 pub const ROOT_LEVEL: u32 = 5;
