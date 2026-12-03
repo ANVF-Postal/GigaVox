@@ -32,7 +32,7 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
 fn object_sample(p:vec3<i32>,edge:i32,base:u32,min_span:i32)->vec2<u32>{
     var span=edge;
     var node=base;
-    loop{
+    for(var depth=0u;depth<8u;depth++){
         let ptr=base+object_cells[node];
         let color=object_cells[node+1u];
         if color==0u || span<=min_span{return vec2<u32>(color,u32(span));}
@@ -97,8 +97,8 @@ fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object)->vec4<f32>{
     var t=enter;
     for(var i=0u;i<u32(edge*3+3);i++){
         if any(p<vec3<i32>(0))||any(p>=vec3<i32>(edge)){break;}
-        let sample=object_sample(p,edge,base,min_span);
-        let v=sample.x;
+        let sampled=object_sample(p,edge,base,min_span);
+        let v=sampled.x;
         if v!=0u{
             let rgb=vec3<f32>(f32(v&255u),f32((v>>8u)&255u),f32((v>>16u)&255u))/255.0;
             let n=face.x*obj.x.xyz+face.y*obj.y.xyz+face.z*obj.z.xyz;
@@ -106,7 +106,7 @@ fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object)->vec4<f32>{
             return vec4<f32>(rgb*light,t);
         }
         // F3 uses fine cell steps as a reference in native detail.
-        let span=select(i32(sample.y),min_span,cam.viewport.w>=0.5);
+        let span=select(i32(sampled.y),min_span,cam.viewport.w>=0.5);
         let block=p/span;
         var side=vec3<f32>(1e20);
         for(var a=0u;a<3u;a++){
@@ -123,7 +123,9 @@ fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object)->vec4<f32>{
         for(var a=0u;a<3u;a++){
             if side[a]<=next{
                 q[a]=select(block[a]*span-1,(block[a]+1)*span,step[a]>0);
-                face[a]=-f32(step[a]);
+                if all(face==vec3<f32>(0.0)){face[a]=-f32(step[a]);}
+            }else{
+                q[a]=clamp(q[a],block[a]*span,(block[a]+1)*span-1);
             }
         }
         p=q;
