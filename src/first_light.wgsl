@@ -33,7 +33,7 @@ fn object_sample(p:vec3<i32>,edge:i32,base:u32,min_span:i32)->vec2<u32>{
     var span=edge;
     var node=base;
     for(var depth=0u;depth<8u;depth++){
-        let ptr=base+object_cells[node];
+        let child_base=base+object_cells[node];
         let color=object_cells[node+1u];
         if color==0u || span<=min_span{return vec2<u32>(color,u32(span));}
         if span==4{
@@ -44,7 +44,7 @@ fn object_sample(p:vec3<i32>,edge:i32,base:u32,min_span:i32)->vec2<u32>{
                 var count=0u;
                 for(var i=0u;i<8u;i++){
                     let c=start+vec3<i32>(i32(i&1u),i32((i>>1u)&1u),i32((i>>2u)&1u));
-                    let v=object_cells[ptr+u32(c.x+4*(c.y+4*c.z))];
+                    let v=object_cells[child_base+u32(c.x+4*(c.y+4*c.z))];
                     if v!=0u{
                         sum+=vec3<u32>(v&255u,(v>>8u)&255u,(v>>16u)&255u);
                         count+=1u;
@@ -54,11 +54,11 @@ fn object_sample(p:vec3<i32>,edge:i32,base:u32,min_span:i32)->vec2<u32>{
                 let rgb=sum/count;
                 return vec2<u32>(0xff000000u|rgb.x|(rgb.y<<8u)|(rgb.z<<16u),2u);
             }
-            return vec2<u32>(object_cells[ptr+u32(q.x+4*(q.y+4*q.z))],1u);
+            return vec2<u32>(object_cells[child_base+u32(q.x+4*(q.y+4*q.z))],1u);
         }
         span/=2;
         let q=(p/span)&vec3<i32>(1);
-        node=ptr+u32(2*(q.x+2*q.y+4*q.z));
+        node=child_base+u32(2*(q.x+2*q.y+4*q.z));
     }
     return vec2<u32>(0u,1u);
 }
