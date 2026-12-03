@@ -277,7 +277,7 @@ async fn run() {
                     if let Some((next,next_tiles,rx))=pending.take(){
                         match rx.try_recv(){
                             Ok(mut incoming)=>{
-                                if !streaming {return;}
+                                if !streaming {window.request_redraw();return;}
                                 for z in next[1]..next[1]+next_tiles {for x in next[0]..next[0]+next_tiles {
                                     if in_window([x,z],window_min,tiles){continue;}
                                     if let Some(edits)=journal.get(&[x,z]){
@@ -313,8 +313,8 @@ async fn run() {
                                         queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
                                         queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
                                         println!("Resident window moved to {window_min:?}; {tiles} x {tiles} tiles; {} roots; {} used bytes; {} reserved node bytes; {} journal tiles",pool.active(),pool.bytes(),arena_words*4,journal.len());
-                                    }else{eprintln!("Streaming allocation failed; old window retained");streaming=false;}
-                                }else{eprintln!("Streaming exceeds device limit; old window retained");streaming=false;}
+                                    }else{eprintln!("Streaming allocation failed; old window retained");requested_tiles=tiles;streaming=false;}
+                                }else{eprintln!("Streaming exceeds device limit; old window retained");requested_tiles=tiles;streaming=false;}
                             },
                             Err(std::sync::mpsc::TryRecvError::Empty)=>pending=Some((next,next_tiles,rx)),
                             Err(std::sync::mpsc::TryRecvError::Disconnected)=>{eprintln!("Terrain worker disconnected");streaming=false;}
