@@ -1,6 +1,6 @@
 use std::{collections::{HashSet,HashMap}, sync::Arc, time::Instant};
 use glam::{Vec3,DVec3,DQuat};
-use gigavox::{micro_demo,micro_tree::MicroTree,objects::{Pose,VoxelObject,ObjectHit}};
+use gigavox::{artistry::{self,Natural},micro_demo,micro_tree::MicroTree,objects::{Pose,VoxelObject,ObjectHit}};
 use winit::{event::{DeviceEvent, MouseButton, MouseScrollDelta}, window::CursorGrabMode};
 #[path = "../picking.rs"] mod picking;
 #[path = "../gpu_bricks.rs"] mod gpu_bricks;
@@ -8,10 +8,12 @@ use gpu_bricks::{Pool,MAX_TILES,page_words};
 use gigavox::World;
 use gigavox::material::MaterialRegistry;
 use gigavox::changes::{ChangeTracker, Fill};
-use gigavox::volume::Bounds;
+use gigavox::volume::{Bounds,ReadVolume};
 use winit::{event::{Event, WindowEvent, ElementState}, event_loop::EventLoop, keyboard::{KeyCode, PhysicalKey}, window::WindowBuilder};
 
-const CAMERA_VECTORS:usize=22;
+const MAX_OBJECTS:usize=8;
+const LIGHT_OFFSET:usize=6+MAX_OBJECTS*4;
+const CAMERA_VECTORS:usize=LIGHT_OFFSET+4;
 const CAMERA_BYTES:u64=(CAMERA_VECTORS*16) as u64;
 
 fn main() {
@@ -59,26 +61,34 @@ async fn run() {
     println!("Reserved node arena: {} bytes",arena_words*4);
     let pages = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Page table"), size:(page_words(MAX_TILES)*4) as u64, usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
-    let edges=[64usize,256,32];
-    // 0 means native; other values cap samples per metre for every exhibit.
+    // The crystals are resolution test fixtures. Natural assets share PITCH.
     let detail_caps=[0usize,32,16,8];
     let detail_names=["Native","32/m","16/m","8/m"];
     let mut detail=0usize;
-    let origins=std::array::from_fn::<_,3,_>(|i|{
-        let x=128+3*i as i64;
-        DVec3::new(x as f64,terrain_height(x,128) as f64+3.0,128.0)
-    });
-    let mut exhibits=[micro_demo::exhibit(origins[0]),micro_demo::crystal(2,origins[1],edges[1]),micro_demo::crystal(3,origins[2],edges[2])];
-    let mut exhibit_angles=[0.45f64;3];
+    let origins=[DVec3::new(128.0,terrain_height(128,128) as f64+3.0,128.0),
+        DVec3::new(131.0,terrain_height(131,128) as f64+3.0,128.0),
+        DVec3::new(134.0,terrain_height(134,128) as f64+3.0,128.0),
+        DVec3::new(138.0,terrain_height(140,130) as f64+1.0,128.0),
+        DVec3::new(143.0,terrain_height(143,128) as f64+1.0,128.0),
+        DVec3::new(145.0,terrain_height(145,128) as f64+1.0,128.0)];
+    let names=["Blue crystal","Amber crystal","Violet crystal","Branching tree","Mossy rock","Fern"];
+    let mut exhibits=vec![micro_demo::exhibit(origins[0]),micro_demo::crystal(2,origins[1],256),micro_demo::crystal(3,origins[2],32),
+        artistry::generate(Natural::Tree,4,origins[3],42),
+        artistry::generate(Natural::Rock,5,origins[4],43),
+        artistry::generate(Natural::Fern,6,origins[5],44)];
+    assert!(exhibits.len()<=MAX_OBJECTS);
+    let edges:Vec<usize>=exhibits.iter().map(|o|o.volume().descriptor().bounds.dimensions().unwrap()[0]).collect();
+    let pitches:Vec<usize>=exhibits.iter().map(|o|o.volume().descriptor().pitch.samples_per_metre() as usize).collect();
+    let mut exhibit_angles=vec![0.45f64,0.45,0.45,0.0,0.0,0.0];
     let mut active_exhibit=0usize;
     let mut show_exhibit=true;
-    let mut trees=std::array::from_fn::<_,3,_>(|i|MicroTree::build(edges[i],&micro_demo::packed(&exhibits[i])));
-    let mut offsets=[0usize;3];
+    let mut trees:Vec<_>=exhibits.iter().zip(&edges).map(|(obj,&edge)|MicroTree::build(edge,&micro_demo::packed(obj))).collect();
+    let mut offsets=vec![0usize;exhibits.len()];
     let mut object_data=Vec::<u32>::new();
     for (i,obj) in exhibits.iter().enumerate(){
         offsets[i]=object_data.len();
         object_data.extend_from_slice(trees[i].words());
-        println!("Micro Matter object {}: {}^3, {:.4} mm pitch, {} sparse GPU bytes vs {} dense bytes",obj.id(),edges[i],1000.0/edges[i] as f64,trees[i].words().len()*4,edges[i].pow(3)*4);
+        println!("Asset {} {}: {}^3, {:.4} mm pitch, {} sparse GPU bytes vs {} dense bytes",obj.id(),names[i],edges[i],1000.0/pitches[i] as f64,trees[i].words().len()*4,edges[i].pow(3)*4);
     }
     assert!(object_data.len()<=max_arena_words && object_data.len()<=1<<24,"Object cache exceeds binding or exact offset limit");
     let object_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Independent microvoxel arena"),size:(object_data.len()*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
@@ -172,10 +182,11 @@ async fn run() {
                                 },
                                 KeyCode::F7 => {
                                     free=true;keys.clear();captured=capture(&window);
-                                    let target=(origins[active_exhibit]+DVec3::new(0.3,0.45,0.3)).as_vec3();
-                                    eye=target+Vec3::new(2.2,0.6,2.2);
+                                    let size=edges[active_exhibit] as f64/pitches[active_exhibit] as f64;
+                                    let target=exhibits[active_exhibit].pose().point_to_world(DVec3::new(0.5,0.45,0.5)*size).as_vec3();
+                                    eye=target+Vec3::new(2.2,0.6,2.2)*(size as f32).max(1.0);
                                     let f=(target-eye).normalize();yaw=f.z.atan2(f.x);pitch=f.y.asin();speed=0.8;
-                                    println!("Micro Matter object {} at {:?}, {}^3",active_exhibit+1,origins[active_exhibit],edges[active_exhibit]);
+                                    println!("Asset {}: {} at {:?}, {}^3, {} samples/m",active_exhibit+1,names[active_exhibit],origins[active_exhibit],edges[active_exhibit],pitches[active_exhibit]);
                                 },
                                 KeyCode::F8 => {
                                     exhibit_angles[active_exhibit]+=std::f64::consts::FRAC_PI_8;
@@ -183,7 +194,7 @@ async fn run() {
                                 },
                                 KeyCode::F9 => {show_exhibit=!show_exhibit;},
                                 KeyCode::F11 => {detail=(detail+1)%detail_caps.len();println!("Object detail: {}; edits require Native or hidden objects",detail_names[detail]);},
-                                KeyCode::F10 => {active_exhibit=(active_exhibit+1)%exhibits.len();println!("Selected exhibit {} ({}^3); F7 visits",active_exhibit+1,edges[active_exhibit]);},
+                                KeyCode::F10 => {active_exhibit=(active_exhibit+1)%exhibits.len();println!("Selected {}: {} ({}^3); F7 visits",active_exhibit+1,names[active_exhibit],edges[active_exhibit]);},
                                 KeyCode::F5 => {requested_tiles=(requested_tiles-2).max(2);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
                                 KeyCode::F6 => {requested_tiles=(requested_tiles+2).min(MAX_TILES);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
                                 KeyCode::F4 => {streaming=!streaming;println!("Streaming: {streaming}");},
@@ -428,16 +439,16 @@ async fn run() {
                         let origin=pose.point_to_world(DVec3::ZERO);
                         let axis=|d| (pose.point_to_world(d)-origin).as_vec3();
                         let j=6+i*4;
-                        data[j]=(origin.as_vec3()*4.0).extend(if show_exhibit{1.0}else{0.0}).to_array();
+                        data[j]=(origin.as_vec3()*4.0).extend(if show_exhibit{pitches[i] as f32*0.25}else{0.0}).to_array();
                         data[j+1]=axis(DVec3::X).extend(edges[i] as f32).to_array();
                         data[j+2]=axis(DVec3::Y).extend(offsets[i] as f32).to_array();
-                        let span=if detail_caps[detail]==0{1}else{(edges[i]/detail_caps[detail]).max(1)};
+                        let span=if detail_caps[detail]==0{1}else{(pitches[i]/detail_caps[detail]).max(1)};
                         data[j+3]=axis(DVec3::Z).extend(span as f32).to_array();
                     }
-                    data[18]=sun_direction(sun_azimuth,elevations[sun_elevation]).extend(0.0).to_array();
-                    data[19]=[shadow_ranges[shadow_level]*4.0,ao_counts[ao_level] as f32,8.0,0.75];
-                    data[20]=[lamp_emission[0],lamp_emission[1],lamp_emission[2],0.0];
-                    data[21]=[lamp_color[0],lamp_color[1],lamp_color[2],0.0];
+                    data[LIGHT_OFFSET]=sun_direction(sun_azimuth,elevations[sun_elevation]).extend(exhibits.len() as f32).to_array();
+                    data[LIGHT_OFFSET+1]=[shadow_ranges[shadow_level]*4.0,ao_counts[ao_level] as f32,8.0,0.75];
+                    data[LIGHT_OFFSET+2]=[lamp_emission[0],lamp_emission[1],lamp_emission[2],0.0];
+                    data[LIGHT_OFFSET+3]=[lamp_color[0],lamp_color[1],lamp_color[2],0.0];
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
                     let frame=match surface.get_current_texture() {
                         Ok(f)=>f,
@@ -454,7 +465,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} ({}^3) | detail {} | shadow {}m | AO {} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,edges[active_exhibit],detail_names[detail],shadow_ranges[shadow_level],ao_counts[ao_level],pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} {} ({}^3) | detail {} | shadow {}m | AO {} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,names[active_exhibit],edges[active_exhibit],detail_names[detail],shadow_ranges[shadow_level],ao_counts[ao_level],pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
@@ -594,7 +605,7 @@ mod brush_tests {
         let (_,camera)=module.types.iter().find(|(_,ty)|ty.name.as_deref()==Some("Camera")).expect("Camera type");
         let naga::TypeInner::Struct{members,span}=&camera.inner else{panic!("Camera must be a struct")};
         assert_eq!(u64::from(*span),CAMERA_BYTES);
-        for (name,offset) in [("objects",96),("sun",288),("lighting",304),("lamp",320),("lamp_color",336)]{
+        for (name,offset) in [("objects",96),("sun",608),("lighting",624),("lamp",640),("lamp_color",656)]{
             assert_eq!(members.iter().find(|m|m.name.as_deref()==Some(name)).unwrap().offset,offset);
         }
     }
