@@ -58,3 +58,6 @@ Use common seeds, camera paths, dimensions, materials and quality settings. Incl
 - Rendering backend strategy and hardware-tier feature gates.
 
 Resolve each when a concrete prototype provides evidence. Record rejected approaches as well as successful ones.
+
+## Primary-source dossier
+See [LIN_RESEARCH.md](LIN_RESEARCH.md) for documented engine disclosures, including the MLS-MPM fluid research lineage and sparse CPU implementation. Candidate algorithms are research directions, not commitments.
