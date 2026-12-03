@@ -3,12 +3,11 @@ use glam::Vec3;
 use winit::{event::{DeviceEvent, MouseButton, MouseScrollDelta}, window::CursorGrabMode};
 #[path = "../picking.rs"] mod picking;
 #[path = "../gpu_bricks.rs"] mod gpu_bricks;
-use gpu_bricks::Pool;
+use gpu_bricks::{Pool,MAX_TILES,page_words};
 use gigavox::World;
 use gigavox::material::MaterialRegistry;
 use gigavox::changes::{ChangeTracker, Fill};
 use gigavox::volume::Bounds;
-use wgpu::util::DeviceExt;
 use winit::{event::{Event, WindowEvent, ElementState}, event_loop::EventLoop, keyboard::{KeyCode, PhysicalKey}, window::WindowBuilder};
 
 fn main() {
@@ -39,9 +38,11 @@ async fn run() {
         println!("Generated region ({rx}, {rz})");
     }}
     let mut window_min=[-1i64,-1i64];
-    let mut pool=Pool::from_window(&world,window_min);
+    let mut tiles=4i64;
+    let mut requested_tiles=tiles;
+    let mut pool=Pool::from_window(&world,window_min,tiles);
     let mut journal:HashMap<[i64;2],Vec<([i64;3],[i64;3],u16)>>=HashMap::new();
-    let mut pending:Option<([i64;2],std::sync::mpsc::Receiver<World>)>=None;
+    let mut pending:Option<([i64;2],i64,std::sync::mpsc::Receiver<World>)>=None;
     println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); GPU node words: {}; used GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.cells.len(),pool.bytes());
     // Bounded arena reserve; child groups are recycled on root-local edits.
     let limits=device.limits();
@@ -52,7 +53,8 @@ async fn run() {
     let mut grid=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Adaptive node arena"),size:(arena_words*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
     println!("Reserved node arena: {} bytes",arena_words*4);
-    let pages = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {label:Some("Page table"), contents:bytemuck::cast_slice(&pool.pages), usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST});
+    let pages = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Page table"), size:(page_words(MAX_TILES)*4) as u64, usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
     let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:96,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {label:Some("Voxel DDA"),source:wgpu::ShaderSource::Wgsl(include_str!("../first_light.wgsl").into())});
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -78,8 +80,8 @@ async fn run() {
     let mut free = false;
     let mut captured = false;
     let mut keys = HashSet::new();
-    let mut eye = Vec3::new((window_min[0]+2) as f32*128.0+angle.cos()*300.0,175.0,(window_min[1]+2) as f32*128.0+angle.sin()*300.0);
-    let initial = (Vec3::new((window_min[0]+2) as f32*128.0,40.0,(window_min[1]+2) as f32*128.0)-eye).normalize();
+    let mut eye = Vec3::new((window_min[0]+tiles/2) as f32*128.0+angle.cos()*(tiles as f32*75.0),175.0,(window_min[1]+tiles/2) as f32*128.0+angle.sin()*(tiles as f32*75.0));
+    let initial = (Vec3::new((window_min[0]+tiles/2) as f32*128.0,40.0,(window_min[1]+tiles/2) as f32*128.0)-eye).normalize();
     let mut yaw = initial.z.atan2(initial.x);
     let mut pitch = initial.y.asin();
     let mut speed = 24.0f32;
@@ -93,7 +95,7 @@ async fn run() {
     let mut snap=0u32;
     let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
+    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -114,9 +116,9 @@ async fn run() {
                                 },
                                 KeyCode::Tab => {
                                     free=!free; keys.clear();
-                                    if !free {pending=None; eye=Vec3::new((window_min[0]+2) as f32*128.0+angle.cos()*300.0,175.0,(window_min[1]+2) as f32*128.0+angle.sin()*300.0);}
+                                    if !free {eye=Vec3::new((window_min[0]+tiles/2) as f32*128.0+angle.cos()*(tiles as f32*75.0),175.0,(window_min[1]+tiles/2) as f32*128.0+angle.sin()*(tiles as f32*75.0));}
                                     if free {
-                                        let f=(Vec3::new((window_min[0]+2) as f32*128.0,40.0,(window_min[1]+2) as f32*128.0)-eye).normalize();
+                                        let f=(Vec3::new((window_min[0]+tiles/2) as f32*128.0,40.0,(window_min[1]+tiles/2) as f32*128.0)-eye).normalize();
                                         yaw=f.z.atan2(f.x); pitch=f.y.asin();
                                         captured=capture(&window);
                                     } else { release(&window); captured=false; }
@@ -127,7 +129,9 @@ async fn run() {
                                     config.present_mode=if vsync {wgpu::PresentMode::Fifo}else{wgpu::PresentMode::Immediate};
                                     surface.configure(&device,&config);
                                 },
-                                KeyCode::F4 => {streaming=!streaming;if !streaming {pending=None;}println!("Streaming: {streaming}");},
+                                KeyCode::F5 => {requested_tiles=(requested_tiles-2).max(2);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
+                                KeyCode::F6 => {requested_tiles=(requested_tiles+2).min(MAX_TILES);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
+                                KeyCode::F4 => {streaming=!streaming;println!("Streaming: {streaming}");},
                                 KeyCode::F3 => { reference=!reference; println!("Traversal: {}",if reference {"per-cell reference"} else {"hierarchical"}); },
                                 KeyCode::KeyZ => brush=brush.saturating_sub(1),
                                 KeyCode::KeyX => brush=(brush+1).min(5),
@@ -150,14 +154,14 @@ async fn run() {
                 },
                 WindowEvent::MouseInput {state:ElementState::Pressed,button,..} if free => {
                     if !captured { captured=capture(&window); }
-                    else if let Some(hit)=picking::pick_window(&world,eye*4.0,direction(yaw,pitch),2048.0,window_min) {
+                    else if let Some(hit)=picking::pick_window(&world,eye*4.0,direction(yaw,pitch),2048.0,window_min,tiles) {
                         let edge=1i64<<brush;
                         let placing=button==MouseButton::Right;
                         if placing || button==MouseButton::Left {
                             if let Some(origin)=brush_origin(&hit,brush,snap,aligned,placing) {
                             let m=if placing {material}else{0};
                             let hi=origin.map(|v|v+edge);
-                            let fits=picking::inside_window(origin,window_min)&&picking::inside_window(hi.map(|v|v-1),window_min);
+                            let fits=picking::inside_window(origin,window_min,tiles)&&picking::inside_window(hi.map(|v|v-1),window_min,tiles);
                             let empty=!placing || (0..edge).all(|z|(0..edge).all(|y|(0..edge).all(|x|world.get([origin[0]+x,origin[1]+y,origin[2]+z])==0)));
                             if fits && empty {
                                 // Save the affected aligned cube for rollback if arena capacity is exceeded.
@@ -265,24 +269,25 @@ async fn run() {
                         }
                     } else {
                         if orbit {angle+=dt*0.25;}
-                        eye=Vec3::new((window_min[0]+2) as f32*128.0+angle.cos()*300.0,175.0,(window_min[1]+2) as f32*128.0+angle.sin()*300.0);
-                        forward=(Vec3::new((window_min[0]+2) as f32*128.0,40.0,(window_min[1]+2) as f32*128.0)-eye).normalize();
+                        eye=Vec3::new((window_min[0]+tiles/2) as f32*128.0+angle.cos()*(tiles as f32*75.0),175.0,(window_min[1]+tiles/2) as f32*128.0+angle.sin()*(tiles as f32*75.0));
+                        forward=(Vec3::new((window_min[0]+tiles/2) as f32*128.0,40.0,(window_min[1]+tiles/2) as f32*128.0)-eye).normalize();
                     }
                     // Keep the old window live while a worker generates only incoming tiles.
                     // Edits made during generation are replayed at commit time.
-                    if let Some((next,rx))=pending.take(){
+                    if let Some((next,next_tiles,rx))=pending.take(){
                         match rx.try_recv(){
                             Ok(mut incoming)=>{
-                                for z in next[1]..next[1]+4 {for x in next[0]..next[0]+4 {
-                                    if in_window([x,z],window_min){continue;}
+                                if !streaming {return;}
+                                for z in next[1]..next[1]+next_tiles {for x in next[0]..next[0]+next_tiles {
+                                    if in_window([x,z],window_min,tiles){continue;}
                                     if let Some(edits)=journal.get(&[x,z]){
                                         for &(lo,hi,m) in edits {incoming.fill_box(lo,hi,m);}
                                     }
                                 }}
                                 // Construct a candidate world without losing the live window on allocation failure.
-                                let mut candidate=world.clone_window(next,[next[0]+4,next[1]+4]);
+                                let mut candidate=world.clone_window(next,[next[0]+next_tiles,next[1]+next_tiles]);
                                 candidate.merge_region(incoming);
-                                let next_pool=Pool::from_window(&candidate,next);
+                                let next_pool=Pool::from_window(&candidate,next,next_tiles);
                                 if next_pool.cells.len()<=max_arena_words {
                                     let needed=next_pool.cells.len();
                                     let target=arena_words.max((needed+262144).next_power_of_two().min(max_arena_words)).max(needed);
@@ -304,27 +309,30 @@ async fn run() {
                                                 wgpu::BindGroupEntry{binding:2,resource:pages.as_entire_binding()},
                                             ]});
                                         }
-                                        world=candidate;pool=next_pool;window_min=next;nodes=world.node_count();
+                                        world=candidate;pool=next_pool;window_min=next;tiles=next_tiles;nodes=world.node_count();
                                         queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
                                         queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
-                                        println!("Resident window moved to {window_min:?}; {} roots; {} journal tiles",pool.active(),journal.len());
+                                        println!("Resident window moved to {window_min:?}; {tiles} x {tiles} tiles; {} roots; {} used bytes; {} reserved node bytes; {} journal tiles",pool.active(),pool.bytes(),arena_words*4,journal.len());
                                     }else{eprintln!("Streaming allocation failed; old window retained");streaming=false;}
                                 }else{eprintln!("Streaming exceeds device limit; old window retained");streaming=false;}
                             },
-                            Err(std::sync::mpsc::TryRecvError::Empty)=>pending=Some((next,rx)),
+                            Err(std::sync::mpsc::TryRecvError::Empty)=>pending=Some((next,next_tiles,rx)),
                             Err(std::sync::mpsc::TryRecvError::Disconnected)=>{eprintln!("Terrain worker disconnected");streaming=false;}
                         }
                     }
-                    if free && streaming && pending.is_none(){
+                    if streaming && pending.is_none() && (free || requested_tiles!=tiles){
                         let region=[(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128)];
-                        let next=[region[0]-1,region[1]-1];
-                        if next!=window_min {
+                        let next_tiles=requested_tiles;
+                        let margin=next_tiles/2-1;
+                        let next=if free {[region[0]-margin,region[1]-margin]}else{[window_min[0]+tiles/2-next_tiles/2,window_min[1]+tiles/2-next_tiles/2]};
+                        if next!=window_min || next_tiles!=tiles {
                             let old=window_min;
+                            let old_tiles=tiles;
                             let (tx,rx)=std::sync::mpsc::channel();
                             std::thread::spawn(move || {
                                 let mut incoming=World::default();
-                                for z in next[1]..next[1]+4 {for x in next[0]..next[0]+4 {
-                                    if !in_window([x,z],old){generate_region(&mut incoming,x,z);}
+                                for z in next[1]..next[1]+next_tiles {for x in next[0]..next[0]+next_tiles {
+                                    if !in_window([x,z],old,old_tiles){generate_region(&mut incoming,x,z);}
                                 }}
                                 let _=tx.send(incoming);
                             });
@@ -333,12 +341,12 @@ async fn run() {
                     }
                     let right=forward.cross(Vec3::Y).normalize();
                     let up=right.cross(forward);
-                    let selected=if free {picking::pick_window(&world,eye*4.0,forward,2048.0,window_min)}else{None};
+                    let selected=if free {picking::pick_window(&world,eye*4.0,forward,2048.0,window_min,tiles)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|{
                         let p=brush_origin(&h,brush,snap,aligned,false).unwrap_or(h.cell);
                         [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
                     });
-                    let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],(eye*4.0).extend(-window_min[0] as f32*512.0).to_array(),forward.extend(-window_min[1] as f32*512.0).to_array(),right.extend(0.0).to_array(),up.extend(0.0).to_array(),selection];
+                    let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],(eye*4.0).extend(-window_min[0] as f32*512.0).to_array(),forward.extend(-window_min[1] as f32*512.0).to_array(),right.extend(tiles as f32).to_array(),up.extend(0.0).to_array(),selection];
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
                     let frame=match surface.get_current_texture() {
                         Ok(f)=>f,
@@ -355,7 +363,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | stream {} | nodes {nodes} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
@@ -369,8 +377,8 @@ async fn run() {
 
 // Placement touches the hit face exactly; tangential coordinates snap to
 // an independent grid. Flexible removal is anchored inward at the hit face.
-fn in_window(tile:[i64;2],min:[i64;2])->bool{
-    (0..2).all(|a|tile[a]>=min[a]&&tile[a]<min[a]+4)
+fn in_window(tile:[i64;2],min:[i64;2],tiles:i64)->bool{
+    (0..2).all(|a|tile[a]>=min[a]&&tile[a]<min[a]+tiles)
 }
 fn record_edit(journal:&mut HashMap<[i64;2],Vec<([i64;3],[i64;3],u16)>>,lo:[i64;3],hi:[i64;3],m:u16){
     for z in lo[2].div_euclid(512)..=(hi[2]-1).div_euclid(512){
