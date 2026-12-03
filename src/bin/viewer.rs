@@ -1,5 +1,6 @@
 use std::{collections::{HashSet,HashMap}, sync::Arc, time::Instant};
-use glam::Vec3;
+use glam::{Vec3,DVec3,DQuat};
+use gigavox::{micro_demo,objects::{Pose,VoxelObject,ObjectHit}};
 use winit::{event::{DeviceEvent, MouseButton, MouseScrollDelta}, window::CursorGrabMode};
 #[path = "../picking.rs"] mod picking;
 #[path = "../gpu_bricks.rs"] mod gpu_bricks;
@@ -55,7 +56,15 @@ async fn run() {
     println!("Reserved node arena: {} bytes",arena_words*4);
     let pages = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Page table"), size:(page_words(MAX_TILES)*4) as u64, usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
-    let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:96,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    let exhibit_origin=DVec3::new(128.0,terrain_height(128,128) as f64+3.0,128.0);
+    let mut exhibit=micro_demo::exhibit(exhibit_origin);
+    let mut exhibit_angle=0.45f64;
+    let mut show_exhibit=true;
+    let object_data=micro_demo::packed(&exhibit);
+    let object_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Independent microvoxel asset"),size:(object_data.len()*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    queue.write_buffer(&object_buffer,0,bytemuck::cast_slice(&object_data));
+    println!("Micro Matter: {} GPU bytes, {} occupied samples; F7 visits, F8 rotates, F9 toggles",object_data.len()*4,object_data.iter().filter(|&&v|v!=0).count());
+    let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:160,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {label:Some("Voxel DDA"),source:wgpu::ShaderSource::Wgsl(include_str!("../first_light.wgsl").into())});
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label:Some("Raycast"),layout:None,
@@ -67,6 +76,7 @@ async fn run() {
         wgpu::BindGroupEntry {binding:0,resource:grid.as_entire_binding()},
         wgpu::BindGroupEntry {binding:1,resource:camera.as_entire_binding()},
         wgpu::BindGroupEntry {binding:2,resource:pages.as_entire_binding()},
+        wgpu::BindGroupEntry{binding:3,resource:object_buffer.as_entire_binding()},
     ]});
     let start = Instant::now();
     let mut report = Instant::now();
@@ -95,7 +105,7 @@ async fn run() {
     let mut snap=0u32;
     let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
+    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-4: material; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit exhibit; F8: rotate exhibit; F9: toggle exhibit; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -129,6 +139,18 @@ async fn run() {
                                     config.present_mode=if vsync {wgpu::PresentMode::Fifo}else{wgpu::PresentMode::Immediate};
                                     surface.configure(&device,&config);
                                 },
+                                KeyCode::F7 => {
+                                    free=true;keys.clear();captured=capture(&window);
+                                    let target=(exhibit_origin+DVec3::new(0.3,0.45,0.3)).as_vec3();
+                                    eye=target+Vec3::new(2.2,0.6,2.2);
+                                    let f=(target-eye).normalize();yaw=f.z.atan2(f.x);pitch=f.y.asin();speed=0.8;
+                                    println!("Micro Matter exhibit at {exhibit_origin:?}");
+                                },
+                                KeyCode::F8 => {
+                                    exhibit_angle+=std::f64::consts::FRAC_PI_8;
+                                    exhibit.set_pose(Pose::new(exhibit_origin,DQuat::from_rotation_y(exhibit_angle)).unwrap());
+                                },
+                                KeyCode::F9 => {show_exhibit=!show_exhibit;},
                                 KeyCode::F5 => {requested_tiles=(requested_tiles-2).max(2);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
                                 KeyCode::F6 => {requested_tiles=(requested_tiles+2).min(MAX_TILES);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
                                 KeyCode::F4 => {streaming=!streaming;println!("Streaming: {streaming}");},
@@ -154,6 +176,13 @@ async fn run() {
                 },
                 WindowEvent::MouseInput {state:ElementState::Pressed,button,..} if free => {
                     if !captured { captured=capture(&window); }
+                    else if let Some(h)=visible_object_hit(&exhibit,show_exhibit,&world,eye,direction(yaw,pitch),window_min,tiles){
+                        if button==MouseButton::Left{
+                            exhibit.set(h.cell,0).expect("valid picked sample");
+                            queue.write_buffer(&object_buffer,0,bytemuck::cast_slice(&micro_demo::packed(&exhibit)));
+                            println!("Microvoxel removed at {:?}",h.cell);
+                        }
+                    }
                     else if let Some(hit)=picking::pick_window(&world,eye*4.0,direction(yaw,pitch),2048.0,window_min,tiles) {
                         let edge=1i64<<brush;
                         let placing=button==MouseButton::Right;
@@ -212,6 +241,7 @@ async fn run() {
                                             wgpu::BindGroupEntry{binding:0,resource:grid.as_entire_binding()},
                                             wgpu::BindGroupEntry{binding:1,resource:camera.as_entire_binding()},
                                             wgpu::BindGroupEntry{binding:2,resource:pages.as_entire_binding()},
+        wgpu::BindGroupEntry{binding:3,resource:object_buffer.as_entire_binding()},
                                         ]
                                     });
                                     updates=result;grew=true;
@@ -307,6 +337,7 @@ async fn run() {
                                                 wgpu::BindGroupEntry{binding:0,resource:grid.as_entire_binding()},
                                                 wgpu::BindGroupEntry{binding:1,resource:camera.as_entire_binding()},
                                                 wgpu::BindGroupEntry{binding:2,resource:pages.as_entire_binding()},
+        wgpu::BindGroupEntry{binding:3,resource:object_buffer.as_entire_binding()},
                                             ]});
                                         }
                                         world=candidate;pool=next_pool;window_min=next;tiles=next_tiles;nodes=world.node_count();
@@ -341,12 +372,16 @@ async fn run() {
                     }
                     let right=forward.cross(Vec3::Y).normalize();
                     let up=right.cross(forward);
-                    let selected=if free {picking::pick_window(&world,eye*4.0,forward,2048.0,window_min,tiles)}else{None};
+                    let object_hit=if free {visible_object_hit(&exhibit,show_exhibit,&world,eye,forward,window_min,tiles)}else{None};
+                    let selected=if free && object_hit.is_none() {picking::pick_window(&world,eye*4.0,forward,2048.0,window_min,tiles)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|{
                         let p=brush_origin(&h,brush,snap,aligned,false).unwrap_or(h.cell);
                         [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
                     });
-                    let data:[[f32;4];6]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],(eye*4.0).extend(-window_min[0] as f32*512.0).to_array(),forward.extend(-window_min[1] as f32*512.0).to_array(),right.extend(tiles as f32).to_array(),up.extend(0.0).to_array(),selection];
+                    let pose=exhibit.pose();
+                    let object_origin=pose.point_to_world(DVec3::ZERO);
+                    let axis=|d| (pose.point_to_world(d)-object_origin).as_vec3().extend(0.0).to_array();
+                    let data:[[f32;4];10]=[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],(eye*4.0).extend(-window_min[0] as f32*512.0).to_array(),forward.extend(-window_min[1] as f32*512.0).to_array(),right.extend(tiles as f32).to_array(),up.extend(0.0).to_array(),selection,(object_origin.as_vec3()*4.0).extend(if show_exhibit{1.0}else{0.0}).to_array(),axis(DVec3::X),axis(DVec3::Y),axis(DVec3::Z)];
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
                     let frame=match surface.get_current_texture() {
                         Ok(f)=>f,
@@ -377,6 +412,25 @@ async fn run() {
 
 // Placement touches the hit face exactly; tangential coordinates snap to
 // an independent grid. Flexible removal is anchored inward at the hit face.
+// Compare the CPU object hit to the first terrain cell's entry distance.
+fn visible_object_hit(obj:&VoxelObject,enabled:bool,world:&World,eye:Vec3,dir:Vec3,min:[i64;2],tiles:i64)->Option<ObjectHit>{
+    if !enabled{return None;}
+    let hit=obj.raycast(eye.as_dvec3(),dir.as_dvec3(),512.0)?;
+    if let Some(terrain)=picking::pick_window(world,eye*4.0,dir,2048.0,min,tiles){
+        let mut near=0.0f64;
+        for a in 0..3{
+            let d=f64::from(dir[a]);
+            if d.abs()>1e-9{
+                let lo=terrain.cell[a] as f64*0.25;
+                let t0=(lo-f64::from(eye[a]))/d;
+                let t1=(lo+0.25-f64::from(eye[a]))/d;
+                near=near.max(t0.min(t1));
+            }
+        }
+        if near<hit.distance_m{return None;}
+    }
+    Some(hit)
+}
 fn in_window(tile:[i64;2],min:[i64;2],tiles:i64)->bool{
     (0..2).all(|a|tile[a]>=min[a]&&tile[a]<min[a]+tiles)
 }
