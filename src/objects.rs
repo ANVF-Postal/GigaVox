@@ -86,7 +86,7 @@ impl VoxelObject{
         }
         if exit<=enter{return None;}
         let start=o+d*enter;
-        let mut p=std::array::from_fn(|a|{
+        let mut p:Position=std::array::from_fn(|a|{
             let v=if d[a]< -1e-12{start[a].ceil() as i64-1}else{start[a].floor() as i64};
             v.clamp(lo[a],hi[a]-1)
         });
@@ -94,7 +94,7 @@ impl VoxelObject{
         for a in 0..3{
             if d[a].abs()>=1e-12{
                 step[a]=if d[a]>0.0{1}else{-1};
-                next[a]=((p[a]+i64::from(step[a]>0)) as f64-o[a])/d[a];
+                next[a]=((p[a]+if step[a]>0 {1}else{0}) as f64-o[a])/d[a];
                 delta[a]=1.0/d[a].abs();
             }
         }
