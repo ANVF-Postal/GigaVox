@@ -1,4 +1,4 @@
-use std::{collections::{HashSet,HashMap}, sync::Arc, time::Instant};
+use std::{collections::HashSet, sync::Arc, time::Instant};
 use glam::{Vec3,DVec3,DQuat};
 use gigavox::{artistry::{self,Natural},micro_demo,micro_tree::MicroTree,objects::{Pose,VoxelObject,ObjectHit}};
 use winit::{event::{DeviceEvent, MouseButton, MouseScrollDelta}, window::CursorGrabMode};
@@ -6,6 +6,7 @@ use winit::{event::{DeviceEvent, MouseButton, MouseScrollDelta}, window::CursorG
 #[path = "../gpu_bricks.rs"] mod gpu_bricks;
 use gpu_bricks::{Pool,MAX_TILES,page_words};
 use gigavox::World;
+use gigavox::residency::{EditJournal,generate_region,terrain_height,record_edit,generate_incoming,replay_incoming};
 use gigavox::material::MaterialRegistry;
 use gigavox::changes::{ChangeTracker, Fill};
 use gigavox::volume::{Bounds,ReadVolume};
@@ -47,7 +48,7 @@ async fn run() {
     let mut tiles=4i64;
     let mut requested_tiles=tiles;
     let mut pool=Pool::from_window(&world,window_min,tiles);
-    let mut journal:HashMap<[i64;2],Vec<([i64;3],[i64;3],u16)>>=HashMap::new();
+    let mut journal=EditJournal::new();
     let mut pending:Option<([i64;2],i64,std::sync::mpsc::Receiver<World>)>=None;
     println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); GPU node words: {}; used GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.cells.len(),pool.bytes());
     // Bounded arena reserve; child groups are recycled on root-local edits.
@@ -361,19 +362,15 @@ async fn run() {
                         match rx.try_recv(){
                             Ok(mut incoming)=>{
                                 if !streaming {window.request_redraw();return;}
-                                for z in next[1]..next[1]+next_tiles {for x in next[0]..next[0]+next_tiles {
-                                    if in_window([x,z],window_min,tiles){continue;}
-                                    if let Some(edits)=journal.get(&[x,z]){
-                                        for &(lo,hi,m) in edits {incoming.fill_box(lo,hi,m);}
-                                    }
-                                }}
-                                // Construct a candidate world without losing the live window on allocation failure.
-                                let mut candidate=world.clone_window(next,[next[0]+next_tiles,next[1]+next_tiles]);
-                                candidate.merge_region(incoming);
-                                let next_pool=Pool::from_window(&candidate,next,next_tiles);
-                                if next_pool.cells.len()<=max_arena_words {
-                                    let needed=next_pool.cells.len();
+                                let integration=Instant::now();
+                                replay_incoming(&mut incoming,&journal,window_min,tiles,next,next_tiles);
+                                let replay_ms=integration.elapsed().as_secs_f64()*1000.0;
+                                let plan=pool.plan_window(&world,&incoming,next,next_tiles);
+                                if let Some(plan)=plan.filter(|p|p.required_words<=max_arena_words){
+                                    let needed=plan.required_words;
+                                    let retained=plan.retained;let departing=plan.departing;
                                     let target=arena_words.max((needed+262144).next_power_of_two().min(max_arena_words)).max(needed);
+                                    let planning_ms=integration.elapsed().as_secs_f64()*1000.0-replay_ms;
                                     let mut replacement=None;
                                     if target>arena_words {
                                         device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -384,6 +381,7 @@ async fn run() {
                                         if validation.or(oom).is_none(){replacement=Some(buf);}
                                     }
                                     if target==arena_words || replacement.is_some(){
+                                        let grew=replacement.is_some();
                                         if let Some(buf)=replacement{
                                             grid=buf;arena_words=target;
                                             bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("Streaming bindings"),layout:&pipeline.get_bind_group_layout(0),entries:&[
@@ -393,9 +391,22 @@ async fn run() {
         wgpu::BindGroupEntry{binding:3,resource:object_buffer.as_entire_binding()},
                                             ]});
                                         }
-                                        world=candidate;pool=next_pool;window_min=next;tiles=next_tiles;nodes=world.node_count();
-                                        queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
+                                        let ranges=pool.commit_window(plan,&incoming,arena_words).expect("preflighted window");
+                                        world.retain_window(next,[next[0]+next_tiles,next[1]+next_tiles]);
+                                        world.merge_region(incoming);window_min=next;tiles=next_tiles;nodes=world.node_count();
+                                        let cpu_ms=integration.elapsed().as_secs_f64()*1000.0;
+                                        let mut node_bytes=0usize;
+                                        if grew{
+                                            queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
+                                            node_bytes=pool.cells.len()*4;
+                                        }else{
+                                            for range in ranges{
+                                                node_bytes+=range.len()*4;
+                                                queue.write_buffer(&grid,(range.start*4) as u64,bytemuck::cast_slice(&pool.cells[range]));
+                                            }
+                                        }
                                         queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
+                                        println!("Stream integration: retained {retained}, departed {departing}; replay {replay_ms:.2} ms, plan {planning_ms:.2} ms, CPU total {cpu_ms:.2} ms, queue total {:.2} ms; node upload {node_bytes} B, pages {} B, arena grew {grew}",integration.elapsed().as_secs_f64()*1000.0,pool.pages.len()*4);
                                         println!("Resident window moved to {window_min:?}; {tiles} x {tiles} tiles; {} roots; {} used bytes; {} reserved node bytes; {} journal tiles",pool.active(),pool.bytes(),arena_words*4,journal.len());
                                     }else{eprintln!("Streaming allocation failed; old window retained");requested_tiles=tiles;streaming=false;}
                                 }else{eprintln!("Streaming exceeds device limit; old window retained");requested_tiles=tiles;streaming=false;}
@@ -414,10 +425,9 @@ async fn run() {
                             let old_tiles=tiles;
                             let (tx,rx)=std::sync::mpsc::channel();
                             std::thread::spawn(move || {
-                                let mut incoming=World::default();
-                                for z in next[1]..next[1]+next_tiles {for x in next[0]..next[0]+next_tiles {
-                                    if !in_window([x,z],old,old_tiles){generate_region(&mut incoming,x,z);}
-                                }}
+                                let start=Instant::now();
+                                let incoming=generate_incoming(old,old_tiles,next,next_tiles);
+                                println!("Terrain worker: {:.2} ms",start.elapsed().as_secs_f64()*1000.0);
                                 let _=tx.send(incoming);
                             });
                             pending=Some((next,next_tiles,rx));
@@ -502,18 +512,6 @@ fn visible_object_hit(objects:&[VoxelObject],enabled:bool,world:&World,eye:Vec3,
     }
     Some((index,hit))
 }
-fn in_window(tile:[i64;2],min:[i64;2],tiles:i64)->bool{
-    (0..2).all(|a|tile[a]>=min[a]&&tile[a]<min[a]+tiles)
-}
-fn record_edit(journal:&mut HashMap<[i64;2],Vec<([i64;3],[i64;3],u16)>>,lo:[i64;3],hi:[i64;3],m:u16){
-    for z in lo[2].div_euclid(512)..=(hi[2]-1).div_euclid(512){
-        for x in lo[0].div_euclid(512)..=(hi[0]-1).div_euclid(512){
-            let a=[lo[0].max(x*512),lo[1],lo[2].max(z*512)];
-            let b=[hi[0].min((x+1)*512),hi[1],hi[2].min((z+1)*512)];
-            journal.entry([x,z]).or_default().push((a,b,m));
-        }
-    }
-}
 fn next_arena_words(current:usize,maximum:usize)->Option<usize>{
     if current>=maximum {None}else{Some(current.saturating_mul(2).max(1).min(maximum))}
 }
@@ -533,37 +531,6 @@ fn brush_origin(hit:&picking::Hit,brush:u32,snap:u32,aligned:bool,placing:bool)-
         }
     } else if placing{return None;}
     Some(p)
-}
-// Terrain is evaluated in global coordinates, independent of region order.
-fn terrain_height(x:i64,z:i64)->i64 {gigavox::terrain::height(x,z)}
-fn tree_at(x:i64,z:i64)->bool {gigavox::terrain::tree_seed(x,z)}
-fn generate_region(world:&mut World,rx:i64,rz:i64){
-    let (ox,oz)=(rx*128,rz*128);
-    for z in oz..oz+128 {for x in ox..ox+128 {
-        let h=terrain_height(x,z);
-        for y in 0..=h {
-            let m=if y==h && h<65 {1}else if y>=h-3 && h<65 {2}else{3};
-            world.set_cell([x*4,y*4,z*4],2,m);
-        }
-    }}
-    // Include trees rooted outside the region, but write only inside it.
-    // Trunks win over foliage, and terrain wins over both.
-    for z in oz-2..oz+130 {for x in ox-2..ox+130 {
-        if !tree_at(x,z){continue;}
-        let h=terrain_height(x,z);
-        for dz in -2i64..=2 {for dx in -2i64..=2 {
-            let (tx,tz)=(x+dx,z+dz);
-            if !(ox..ox+128).contains(&tx)||!(oz..oz+128).contains(&tz){continue;}
-            for dy in 5i64..=9 {
-                if dx.abs()+dz.abs()+(dy-7).abs()>4 || h+dy<=terrain_height(tx,tz){continue;}
-                let p=[tx*4,(h+dy)*4,tz*4];
-                if world.get(p)==0 {world.set_cell(p,2,1);}
-            }
-        }}
-        if (ox..ox+128).contains(&x)&&(oz..oz+128).contains(&z){
-            for y in h+1..=h+7 {world.set_cell([x*4,y*4,z*4],2,4);}
-        }
-    }}
 }
 fn direction(yaw:f32,pitch:f32)->Vec3 { Vec3::new(pitch.cos()*yaw.cos(),pitch.sin(),pitch.cos()*yaw.sin()) }
 fn capture(window:&winit::window::Window)->bool {
@@ -610,7 +577,7 @@ mod brush_tests {
         }
     }
     #[test] fn journal_clips_and_restores_across_signed_tiles(){
-        let mut j=HashMap::new();
+        let mut j=EditJournal::new();
         record_edit(&mut j,[-2,4,510],[2,8,514],3);
         assert_eq!(j.len(),4);
         let mut w=World::default();
