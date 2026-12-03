@@ -336,7 +336,7 @@ async fn run() {
                                 }}
                                 let _=tx.send(incoming);
                             });
-                            pending=Some((next,rx));
+                            pending=Some((next,next_tiles,rx));
                         }
                     }
                     let right=forward.cross(Vec3::Y).normalize();
