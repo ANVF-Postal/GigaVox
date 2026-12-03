@@ -110,6 +110,20 @@ pub fn generate(kind:Natural,id:u64,origin:DVec3,seed:u64)->VoxelObject{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn tree_has_trunk_canopy_and_real_physical_extent(){
+        let tree=generate(Natural::Tree,4,DVec3::ZERO,42);
+        let desc=tree.volume().descriptor();
+        assert_eq!(desc.bounds.dimensions().unwrap(),[256;3]);
+        assert_eq!(desc.pitch.samples_per_metre(),64);
+        assert_eq!(tree.volume().sample([128,0,128]),Some(4));
+        let bounds=tree.world_bounds();
+        assert_eq!(bounds.max-bounds.min,DVec3::splat(4.0));
+        let wood=tree.volume().samples().iter().filter(|&&m|m==4).count();
+        let leaves=tree.volume().samples().iter().filter(|&&m|m==1).count();
+        assert!(wood>1000&&leaves>10000);
+        let hit=tree.raycast(DVec3::new(-1.0,0.5,2.0),DVec3::X,6.0).unwrap();
+        assert_eq!(hit.material,4);
+    }
     #[test]fn natural_assets_share_pitch_and_are_deterministic(){
         for kind in [Natural::Rock,Natural::Fern]{
             let a=generate(kind,4,DVec3::ZERO,42);
