@@ -506,6 +506,11 @@ fn release(window:&winit::window::Window) { let _=window.set_cursor_grab(CursorG
 #[cfg(test)]
 mod brush_tests {
     use super::*;
+    #[test] fn wgsl_parses_and_validates(){
+        let source=include_str!("../first_light.wgsl");
+        let module=naga::front::wgsl::parse_str(source).unwrap_or_else(|e|panic!("{}",e.emit_to_string(source)));
+        naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all()).validate(&module).expect("valid WGSL");
+    }
     #[test] fn journal_clips_and_restores_across_signed_tiles(){
         let mut j=HashMap::new();
         record_edit(&mut j,[-2,4,510],[2,8,514],3);
