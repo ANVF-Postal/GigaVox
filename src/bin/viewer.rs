@@ -5,13 +5,22 @@ use winit::{event::{DeviceEvent, MouseButton, MouseScrollDelta}, window::CursorG
 #[path = "../picking.rs"] mod picking;
 #[path = "../gpu_bricks.rs"] mod gpu_bricks;
 use gpu_bricks::{Pool,MAX_TILES,page_words};
+#[path = "../streaming.rs"] mod streaming;
+use streaming::{Integration,Prepared,UploadCursor};
 use gigavox::World;
-use gigavox::residency::{EditJournal,generate_region,terrain_height,record_edit,generate_incoming,replay_incoming};
+use gigavox::residency::{EditJournal,generate_region,terrain_height,record_edit,generate_incoming,in_window};
 use gigavox::material::MaterialRegistry;
 use gigavox::changes::{ChangeTracker, Fill};
 use gigavox::volume::{Bounds,ReadVolume};
 use winit::{event::{Event, WindowEvent, ElementState}, event_loop::EventLoop, keyboard::{KeyCode, PhysicalKey}, window::WindowBuilder};
 
+// Upload at most 4 MiB and 64 queue writes per redraw, excluding the GPU copy.
+const UPLOAD_WORDS:usize=1024*1024;
+const UPLOAD_WRITES:usize=64;
+struct UploadState{
+    next:[i64;2],tiles:i64,prepared:Prepared,cursor:UploadCursor,
+    page_position:usize,node_bytes:usize,frames:usize,max_batch_ms:f64,start:Instant,
+}
 const MAX_OBJECTS:usize=8;
 const LIGHT_OFFSET:usize=6+MAX_OBJECTS*4;
 const CAMERA_VECTORS:usize=LIGHT_OFFSET+4;
@@ -49,7 +58,11 @@ async fn run() {
     let mut requested_tiles=tiles;
     let mut pool=Pool::from_window(&world,window_min,tiles);
     let mut journal=EditJournal::new();
-    let mut pending:Option<([i64;2],i64,std::sync::mpsc::Receiver<World>)>=None;
+    let mut pending:Option<([i64;2],i64,std::sync::mpsc::Receiver<(World,usize)>)>=None;
+    let mut integrating:Option<([i64;2],i64,Instant,std::sync::mpsc::Receiver<Integration>)>=None;
+    let mut uploading:Option<UploadState>=None;
+    let mut spare:Option<(wgpu::Buffer,wgpu::Buffer)>=None;
+    let mut held_counts=(0usize,0usize);
     println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); GPU node words: {}; used GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.cells.len(),pool.bytes());
     // Bounded arena reserve; child groups are recycled on root-local edits.
     let limits=device.limits();
@@ -57,10 +70,10 @@ async fn run() {
     assert!(pool.cells.len()<=max_arena_words,"Initial terrain exceeds GPU storage binding limit");
     let tight=std::env::var_os("GIGAVOX_TIGHT_ARENA").is_some();
     let mut arena_words=if tight {pool.cells.len()}else{(pool.cells.len()+262144).next_power_of_two().min(max_arena_words)};
-    let mut grid=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Adaptive node arena"),size:(arena_words*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    let mut grid=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Adaptive node arena"),size:(arena_words*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::COPY_SRC,mapped_at_creation:false});
     queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
     println!("Reserved node arena: {} bytes",arena_words*4);
-    let pages = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Page table"), size:(page_words(MAX_TILES)*4) as u64, usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    let mut pages = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Page table"), size:(page_words(MAX_TILES)*4) as u64, usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
     // The crystals are resolution test fixtures. Natural assets share PITCH.
     let detail_caps=[0usize,32,16,8];
@@ -198,7 +211,7 @@ async fn run() {
                                 KeyCode::F10 => {active_exhibit=(active_exhibit+1)%exhibits.len();println!("Selected {}: {} ({}^3); F7 visits",active_exhibit+1,names[active_exhibit],edges[active_exhibit]);},
                                 KeyCode::F5 => {requested_tiles=(requested_tiles-2).max(2);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
                                 KeyCode::F6 => {requested_tiles=(requested_tiles+2).min(MAX_TILES);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
-                                KeyCode::F4 => {streaming=!streaming;println!("Streaming: {streaming}");},
+                                KeyCode::F4 => {streaming=!streaming;println!("Streaming: {streaming}; an integration already started will finish");},
                                 KeyCode::F3 => { reference=!reference; println!("Traversal: {}",if reference {"per-cell reference"} else {"hierarchical"}); },
                                 KeyCode::KeyZ => brush=brush.saturating_sub(1),
                                 KeyCode::KeyX => brush=(brush+1).min(5),
@@ -226,6 +239,7 @@ async fn run() {
                 },
                 WindowEvent::MouseInput {state:ElementState::Pressed,button,..} if free => {
                     if !captured { captured=capture(&window); }
+                    else if integrating.is_some() || uploading.is_some(){println!("World handoff in progress; retry edit after publication");}
                     else if detail!=0 && show_exhibit {println!("Switch F11 to Native detail or hide exhibits (F9) before editing");}
                     else if let Some((i,h))=visible_object_hit(&exhibits,show_exhibit,&world,eye,direction(yaw,pitch),window_min,tiles){
                         if button==MouseButton::Left{
@@ -272,7 +286,7 @@ async fn run() {
                                     device.push_error_scope(wgpu::ErrorFilter::Validation);
                                     let candidate=device.create_buffer(&wgpu::BufferDescriptor{
                                         label:Some("Grown adaptive node arena"),size:(next*4) as u64,
-                                        usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,
+                                        usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::COPY_SRC,
                                         mapped_at_creation:false
                                     });
                                     let validation=pollster::block_on(device.pop_error_scope());
@@ -358,84 +372,135 @@ async fn run() {
                     }
                     // Keep the old window live while a worker generates only incoming tiles.
                     // Edits made during generation are replayed at commit time.
+                    // Stage 1: generation completes while normal editing remains enabled.
                     if let Some((next,next_tiles,rx))=pending.take(){
                         match rx.try_recv(){
-                            Ok(mut incoming)=>{
-                                if !streaming {window.request_redraw();return;}
-                                let integration=Instant::now();
-                                replay_incoming(&mut incoming,&journal,window_min,tiles,next,next_tiles);
-                                let replay_ms=integration.elapsed().as_secs_f64()*1000.0;
-                                let plan=pool.plan_window(&world,&incoming,next,next_tiles);
-                                if let Some(plan)=plan.filter(|p|p.required_words<=max_arena_words){
-                                    let needed=plan.required_words;
-                                    let retained=plan.retained;let departing=plan.departing;
-                                    let target=arena_words.max((needed+262144).next_power_of_two().min(max_arena_words)).max(needed);
-                                    let planning_ms=integration.elapsed().as_secs_f64()*1000.0-replay_ms;
-                                    let mut replacement=None;
-                                    if target>arena_words {
+                            Ok((incoming,incoming_nodes))=>{
+                                if streaming{
+                                    let handoff_start=Instant::now();
+                                    // Reserve a second arena before transferring CPU ownership.
+                                    // Upper bound ignores reuse, but is capped at the device limit.
+                                    let upper=pool.cells.len().saturating_add(incoming_nodes).saturating_add(262144);
+                                    let desired=arena_words.max(upper.next_power_of_two().min(max_arena_words));
+                                    if spare.as_ref().is_some_and(|(b,_)|b.size()<(desired*4) as u64){spare=None;}
+                                    if spare.is_none(){
                                         device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
                                         device.push_error_scope(wgpu::ErrorFilter::Validation);
-                                        let buf=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Streaming arena"),size:(target*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+                                        let b=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Staging node arena"),size:(desired*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_SRC|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+                                        let p=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Staging pages"),size:(page_words(MAX_TILES)*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
                                         let validation=pollster::block_on(device.pop_error_scope());
                                         let oom=pollster::block_on(device.pop_error_scope());
-                                        if validation.or(oom).is_none(){replacement=Some(buf);}
+                                        if validation.or(oom).is_none(){spare=Some((b,p));}
                                     }
-                                    if target==arena_words || replacement.is_some(){
-                                        let grew=replacement.is_some();
-                                        if let Some(buf)=replacement{
-                                            grid=buf;arena_words=target;
-                                            bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("Streaming bindings"),layout:&pipeline.get_bind_group_layout(0),entries:&[
-                                                wgpu::BindGroupEntry{binding:0,resource:grid.as_entire_binding()},
-                                                wgpu::BindGroupEntry{binding:1,resource:camera.as_entire_binding()},
-                                                wgpu::BindGroupEntry{binding:2,resource:pages.as_entire_binding()},
-        wgpu::BindGroupEntry{binding:3,resource:object_buffer.as_entire_binding()},
-                                            ]});
-                                        }
-                                        let ranges=pool.commit_window(plan,&incoming,arena_words).expect("preflighted window");
-                                        world.retain_window(next,[next[0]+next_tiles,next[1]+next_tiles]);
-                                        world.merge_region(incoming);window_min=next;tiles=next_tiles;nodes=world.node_count();
-                                        let cpu_ms=integration.elapsed().as_secs_f64()*1000.0;
-                                        let mut node_bytes=0usize;
-                                        if grew{
-                                            queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
-                                            node_bytes=pool.cells.len()*4;
-                                        }else{
-                                            for range in ranges{
-                                                node_bytes+=range.len()*4;
-                                                queue.write_buffer(&grid,(range.start*4) as u64,bytemuck::cast_slice(&pool.cells[range]));
-                                            }
-                                        }
-                                        queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
-                                        println!("Stream integration: retained {retained}, departed {departing}; replay {replay_ms:.2} ms, plan {planning_ms:.2} ms, CPU total {cpu_ms:.2} ms, queue total {:.2} ms; node upload {node_bytes} B, pages {} B, arena grew {grew}",integration.elapsed().as_secs_f64()*1000.0,pool.pages.len()*4);
-                                        println!("Resident window moved to {window_min:?}; {tiles} x {tiles} tiles; {} roots; {} used bytes; {} reserved node bytes; {} journal tiles",pool.active(),pool.bytes(),arena_words*4,journal.len());
-                                    }else{eprintln!("Streaming allocation failed; old window retained");requested_tiles=tiles;streaming=false;}
-                                }else{eprintln!("Streaming exceeds device limit; old window retained");requested_tiles=tiles;streaming=false;}
+                                    if let Some((staging,_))=&spare{
+                                        let limit=(staging.size()/4) as usize;
+                                        let mut copy=device.create_command_encoder(&wgpu::CommandEncoderDescriptor{label:Some("Snapshot retained nodes")});
+                                        copy.copy_buffer_to_buffer(&grid,0,staging,0,(pool.cells.len()*4) as u64);
+                                        queue.submit(Some(copy.finish()));
+                                        let old=window_min;let old_tiles=tiles;
+                                        // Only journal entries for incoming tiles can affect this job.
+                                        let snapshot:EditJournal=journal.iter().filter(|(k,_)|in_window(**k,next,next_tiles)&&!in_window(**k,old,old_tiles)).map(|(k,v)|(*k,v.clone())).collect();
+                                        held_counts=(pool.active(),pool.uniform());
+                                        let owned_world=std::mem::take(&mut world);
+                                        let owned_pool=std::mem::replace(&mut pool,Pool::from_window(&World::default(),[0,0],2));
+                                        let (tx,rx)=std::sync::mpsc::channel();
+                                        std::thread::spawn(move || {
+                                            let result=streaming::integrate(owned_world,owned_pool,incoming,snapshot,old,old_tiles,next,next_tiles,limit);
+                                            let _=tx.send(result);
+                                        });
+                                        integrating=Some((next,next_tiles,handoff_start,rx));
+                                        println!("Stream handoff dispatched: {:.2} ms CPU; staging {} MiB",handoff_start.elapsed().as_secs_f64()*1000.0,limit*4/1048576);
+                                    }else{
+                                        eprintln!("Staging allocation failed; old world retained; streaming disabled");
+                                        requested_tiles=tiles;streaming=false;
+                                    }
+                                }
                             },
                             Err(std::sync::mpsc::TryRecvError::Empty)=>pending=Some((next,next_tiles,rx)),
-                            Err(std::sync::mpsc::TryRecvError::Disconnected)=>{eprintln!("Terrain worker disconnected");streaming=false;}
+                            Err(std::sync::mpsc::TryRecvError::Disconnected)=>{eprintln!("Terrain generation worker disconnected");streaming=false;}
                         }
                     }
-                    if streaming && pending.is_none() && (free || requested_tiles!=tiles){
+                    // Stage 2: receive complete CPU snapshot (old GPU remains visible).
+                    if let Some((next,next_tiles,handoff_start,rx))=integrating.take(){
+                        match rx.try_recv(){
+                            Ok(result)=>{
+                                world=result.world;pool=result.pool;
+                                if let Some(mut prepared)=result.result{
+                                    let cursor=UploadCursor::new(std::mem::take(&mut prepared.ranges));
+                                    uploading=Some(UploadState{next,tiles:next_tiles,prepared,cursor,page_position:0,node_bytes:0,frames:0,max_batch_ms:0.0,start:handoff_start});
+                                }else{
+                                    eprintln!("Streaming capacity rejected; old world retained");
+                                    requested_tiles=tiles;streaming=false;
+                                }
+                            },
+                            Err(std::sync::mpsc::TryRecvError::Empty)=>integrating=Some((next,next_tiles,handoff_start,rx)),
+                            Err(std::sync::mpsc::TryRecvError::Disconnected)=>{
+                                eprintln!("Integration worker lost the CPU snapshot; exiting rather than risk edits against an inconsistent world");
+                                target.exit();return;
+                            }
+                        }
+                    }
+                    // Stage 3: upload bounded batches into the invisible snapshot.
+                    if let Some(mut upload)=uploading.take(){
+                        let batch_start=Instant::now();
+                        let (staging,staging_pages)=spare.as_ref().expect("allocated staging snapshot");
+                        let mut words=UPLOAD_WORDS;
+                        let mut writes=0usize;
+                        for range in upload.cursor.take(words,UPLOAD_WRITES){
+                            let n=range.len();words-=n;writes+=1;upload.node_bytes+=n*4;
+                            queue.write_buffer(staging,(range.start*4) as u64,bytemuck::cast_slice(&pool.cells[range]));
+                        }
+                        if upload.cursor.done() && writes<UPLOAD_WRITES && words>0{
+                            let end=pool.pages.len().min(upload.page_position+words);
+                            if end>upload.page_position{
+                                queue.write_buffer(staging_pages,(upload.page_position*4) as u64,bytemuck::cast_slice(&pool.pages[upload.page_position..end]));
+                                upload.page_position=end;
+                            }
+                        }
+                        upload.frames+=1;
+                        upload.max_batch_ms=upload.max_batch_ms.max(batch_start.elapsed().as_secs_f64()*1000.0);
+                        if upload.cursor.done() && upload.page_position==pool.pages.len(){
+                            // All writes precede the next render on this queue. Publish
+                            // the node and page buffers together, then permit edits again.
+                            let (new_grid,new_pages)=spare.take().expect("staged snapshot");
+                            let old_grid=std::mem::replace(&mut grid,new_grid);
+                            let old_pages=std::mem::replace(&mut pages,new_pages);
+                            spare=Some((old_grid,old_pages));
+                            arena_words=(grid.size()/4) as usize;
+                            bind=device.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("Published streaming snapshot"),layout:&pipeline.get_bind_group_layout(0),entries:&[
+                                wgpu::BindGroupEntry{binding:0,resource:grid.as_entire_binding()},
+                                wgpu::BindGroupEntry{binding:1,resource:camera.as_entire_binding()},
+                                wgpu::BindGroupEntry{binding:2,resource:pages.as_entire_binding()},
+                                wgpu::BindGroupEntry{binding:3,resource:object_buffer.as_entire_binding()},
+                            ]});
+                            window_min=upload.next;tiles=upload.tiles;nodes=upload.prepared.nodes;
+                            let p=upload.prepared;
+                            println!("Stream published: retained {}, departed {}; worker replay {:.2} ms, plan {:.2} ms, encode {:.2} ms, merge/recount {:.2} ms; {} upload frames, max batch CPU {:.2} ms; handoff {:.2} ms elapsed; node upload {} B, pages {} B",p.retained,p.departing,p.replay_ms,p.plan_ms,p.encode_ms,p.merge_ms,upload.frames,upload.max_batch_ms,upload.start.elapsed().as_secs_f64()*1000.0,upload.node_bytes,pool.pages.len()*4);
+                            println!("Resident window moved to {window_min:?}; {tiles} x {tiles} tiles; {} roots; {} used bytes; {} reserved node bytes; {} journal tiles",pool.active(),pool.bytes(),arena_words*4,journal.len());
+                        }else{uploading=Some(upload);}
+                    }
+                    if streaming && pending.is_none() && integrating.is_none() && uploading.is_none() && (free || requested_tiles!=tiles){
                         let region=[(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128)];
                         let next_tiles=requested_tiles;
                         let margin=next_tiles/2-1;
                         let next=if free {[region[0]-margin,region[1]-margin]}else{[window_min[0]+tiles/2-next_tiles/2,window_min[1]+tiles/2-next_tiles/2]};
                         if next!=window_min || next_tiles!=tiles {
-                            let old=window_min;
-                            let old_tiles=tiles;
+                            let old=window_min;let old_tiles=tiles;
                             let (tx,rx)=std::sync::mpsc::channel();
                             std::thread::spawn(move || {
                                 let start=Instant::now();
                                 let incoming=generate_incoming(old,old_tiles,next,next_tiles);
+                                let n=incoming.node_count();
                                 println!("Terrain worker: {:.2} ms",start.elapsed().as_secs_f64()*1000.0);
-                                let _=tx.send(incoming);
+                                let _=tx.send((incoming,n));
                             });
                             pending=Some((next,next_tiles,rx));
                         }
                     }
                     let right=forward.cross(Vec3::Y).normalize();
                     let up=right.cross(forward);
-                    let editing=detail==0 || !show_exhibit;
+                    let handoff=integrating.is_some()||uploading.is_some();
+                    let editing=!handoff && (detail==0 || !show_exhibit);
                     let object_hit=if free && editing {visible_object_hit(&exhibits,show_exhibit,&world,eye,forward,window_min,tiles)}else{None};
                     let selected=if free && editing && object_hit.is_none() {picking::pick_window(&world,eye*4.0,forward,2048.0,window_min,tiles)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|{
@@ -475,7 +540,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} {} ({}^3) | detail {} | shadow {}m | AO {} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if pending.is_some(){"Loading"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,names[active_exhibit],edges[active_exhibit],detail_names[detail],shadow_ranges[shadow_level],ao_counts[ao_level],pool.active(),pool.uniform(),if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} {} ({}^3) | detail {} | shadow {}m | AO {} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if uploading.is_some(){"Uploading"}else if integrating.is_some(){"Integrating"}else if pending.is_some(){"Generating"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,names[active_exhibit],edges[active_exhibit],detail_names[detail],shadow_ranges[shadow_level],ao_counts[ao_level],if handoff{held_counts.0}else{pool.active()},if handoff{held_counts.1}else{pool.uniform()},if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
