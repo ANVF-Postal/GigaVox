@@ -1,6 +1,7 @@
 @group(0) @binding(0) var<storage, read> cells: array<u32>;
 @group(0) @binding(2) var<storage, read> pages: array<u32>;
-struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, object_origin: vec4<f32>, object_x: vec4<f32>, object_y: vec4<f32>, object_z: vec4<f32> }
+struct Object { origin:vec4<f32>, x:vec4<f32>, y:vec4<f32>, z:vec4<f32> }
+struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, objects:array<Object,3> }
 @group(0) @binding(3) var<storage,read> object_cells: array<u32>;
 @group(0) @binding(1) var<uniform> cam: Camera;
 
@@ -27,23 +28,26 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     return vec2<u32>(v&0xffffu,1u<<level);
 }
 // Object-space ray parameter is in terrain finest units (0.25 m).
-// Object samples are 16 times finer; pose basis is local-to-world.
-fn micro_hit(eye:vec3<f32>,rd:vec3<f32>)->vec4<f32>{
+// Each object's samples per terrain unit and packed offset are explicit.
+fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object)->vec4<f32>{
     let miss=vec4<f32>(0.0,0.0,0.0,-1.0);
-    if cam.object_origin.w<0.5{return miss;}
-    let rel=eye-cam.object_origin.xyz;
-    let o=16.0*vec3<f32>(dot(rel,cam.object_x.xyz),dot(rel,cam.object_y.xyz),dot(rel,cam.object_z.xyz));
-    var d=16.0*vec3<f32>(dot(rd,cam.object_x.xyz),dot(rd,cam.object_y.xyz),dot(rd,cam.object_z.xyz));
+    if obj.origin.w<0.5{return miss;}
+    let edge=i32(obj.x.w);
+    let scale=f32(edge)*0.25;
+    let base=u32(obj.y.w);
+    let rel=eye-obj.origin.xyz;
+    let o=scale*vec3<f32>(dot(rel,obj.x.xyz),dot(rel,obj.y.xyz),dot(rel,obj.z.xyz));
+    var d=scale*vec3<f32>(dot(rd,obj.x.xyz),dot(rd,obj.y.xyz),dot(rd,obj.z.xyz));
     var enter=0.0;
     var exit=1e20;
     var axis=0u;
     var face=vec3<f32>(0.0,1.0,0.0);
     for(var a=0u;a<3u;a++){
         if abs(d[a])<1e-7{
-            if o[a]<0.0||o[a]>=64.0{return miss;}
+            if o[a]<0.0||o[a]>=f32(edge){return miss;}
             d[a]=0.0;
         }else{
-            let t0=-o[a]/d[a];let t1=(64.0-o[a])/d[a];
+            let t0=-o[a]/d[a];let t1=(f32(edge)-o[a])/d[a];
             let near=min(t0,t1);
             if near>enter{enter=near;axis=a;face=vec3<f32>(0.0);face[a]=-sign(d[a]);}
             exit=min(exit,max(t0,t1));
@@ -51,20 +55,20 @@ fn micro_hit(eye:vec3<f32>,rd:vec3<f32>)->vec4<f32>{
     }
     if exit<=enter{return miss;}
     var start=o+d*enter;
-    if enter>0.0{start[axis]=select(64.0,0.0,d[axis]>0.0);}
-    var p=clamp(vec3<i32>(select(floor(start),ceil(start)-vec3<f32>(1.0),d<vec3<f32>(0.0))),vec3<i32>(0),vec3<i32>(63));
+    if enter>0.0{start[axis]=select(f32(edge),0.0,d[axis]>0.0);}
+    var p=clamp(vec3<i32>(select(floor(start),ceil(start)-vec3<f32>(1.0),d<vec3<f32>(0.0))),vec3<i32>(0),vec3<i32>(edge-1));
     let step=vec3<i32>(sign(d));
     var side=vec3<f32>(1e20);var delta=side;
     for(var a=0u;a<3u;a++){
         if d[a]!=0.0{side[a]= (f32(p[a])+select(0.0,1.0,d[a]>0.0)-start[a])/d[a];delta[a]=abs(1.0/d[a]);}
     }
     var t=enter;
-    for(var i=0u;i<195u;i++){
-        if any(p<vec3<i32>(0))||any(p>=vec3<i32>(64)){break;}
-        let v=object_cells[u32(p.x+64*(p.y+64*p.z))];
+    for(var i=0u;i<u32(edge*3+3);i++){
+        if any(p<vec3<i32>(0))||any(p>=vec3<i32>(edge)){break;}
+        let v=object_cells[base+u32(p.x+edge*(p.y+edge*p.z))];
         if v!=0u{
             let rgb=vec3<f32>(f32(v&255u),f32((v>>8u)&255u),f32((v>>16u)&255u))/255.0;
-            let n=face.x*cam.object_x.xyz+face.y*cam.object_y.xyz+face.z*cam.object_z.xyz;
+            let n=face.x*obj.x.xyz+face.y*obj.y.xyz+face.z*obj.z.xyz;
             let light=0.35+0.65*max(dot(n,normalize(vec3<f32>(0.6,1.0,0.4))),0.0);
             return vec4<f32>(rgb*light,t);
         }
@@ -86,7 +90,11 @@ fn micro_hit(eye:vec3<f32>,rd:vec3<f32>)->vec4<f32>{
     let uv = (2.0*pos.xy-cam.viewport.xy)/cam.viewport.y;
     let rd = normalize(cam.forward.xyz + 0.7*(uv.x*cam.right.xyz-uv.y*cam.up.xyz));
     // Translate the signed resident window to nonnegative shader-local coordinates.
-    let micro=micro_hit(cam.eye.xyz,rd);
+    var micro=vec4<f32>(0.0,0.0,0.0,-1.0);
+    for(var j=0u;j<3u;j++){
+        let h=object_hit(cam.eye.xyz,rd,cam.objects[j]);
+        if h.w>=0.0 && (micro.w<0.0 || h.w<micro.w){micro=h;}
+    }
     let offset=vec3<f32>(cam.eye.w,0.0,cam.forward.w);
     let n=i32(cam.right.w)*16;
     let extent=vec3<f32>(f32(n*32),1024.0,f32(n*32));
