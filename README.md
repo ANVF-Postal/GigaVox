@@ -43,3 +43,5 @@ cargo run --release --bin viewer
 The title displays region, streaming status, edit bytes and other diagnostics. Streaming currently maintains sixteen 128 m regions in a moving 512 m square window. Accepted edits are replayed when returning during the same running session; not saved to disk. Region swaps can hitch. The experimental `GIGAVOX_TIGHT_ARENA` environment variable removes initial arena headroom for growth testing.
 
 For previous milestone controls and validation details, see DEVLOG.md. The project is experimental; proposed capabilities are not claims of current functionality.
+
+Matter Framework II: CPU demo now includes a transformed local microvoxel object, optional color/normal channels and mass calculation. Viewer F5/F6 decrease/increase resident terrain width in two-tile increments (2–16 tiles per axis); F4 controls streaming. Title shows active and requested width; console reports resident geometry and arena usage. Larger settings may take longer to load and cause significant integration hitches. Object rendering and physics remain planned.
