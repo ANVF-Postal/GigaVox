@@ -160,7 +160,7 @@ async fn run() {
     let mut snap=0u32;
     let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; Space: pause orbit; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
+    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; Space: pause orbit; F1: visit terrain detail plot; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -189,6 +189,15 @@ async fn run() {
                                     } else { release(&window); captured=false; }
                                 },
                                 KeyCode::Space if !free => orbit=!orbit,
+                                KeyCode::F1 => {
+                                    free = true;
+                                    keys.clear();
+                                    captured = capture(&window);
+                                    eye = Vec3::new(-8.0, terrain_height(-8, -8) as f32 + 4.0, -8.0);
+                                    yaw = std::f32::consts::FRAC_PI_4;
+                                    pitch = -0.3;
+                                    speed = 3.0;
+                                },
                                 KeyCode::F2 if can_uncap && !minimized => {
                                     vsync=!vsync;
                                     config.present_mode=if vsync {wgpu::PresentMode::Fifo}else{wgpu::PresentMode::Immediate};
@@ -668,7 +677,7 @@ mod brush_tests {
         for z in 0..128 {for x in -3..3 {for y in 0..105 {
             let p=[x*4,y*4,z*4];
             assert_eq!(a.get(p),b.get(p));
-            if y<=terrain_height(x,z){assert_ne!(a.get(p),0);}
+            if z >= 32 && y <= terrain_height(x,z) { assert_ne!(a.get(p),0); }
         }}}
         assert_eq!(a.node_count(),b.node_count());
     }

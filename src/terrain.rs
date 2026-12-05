@@ -1,5 +1,5 @@
 //! Seeded two-dimensional gradient noise. Sample global metre coordinates.
-pub const GENERATOR_VERSION:u32=2;
+pub const GENERATOR_VERSION:u32=3;
 pub const SEED:u64=0x47696761566f7832;
 fn hash(x:i64,z:i64,seed:u64)->u64{
     let mut h=seed^(x as u64).wrapping_mul(0x9e3779b97f4a7c15)^(z as u64).wrapping_mul(0xbf58476d1ce4e5b9);
@@ -21,11 +21,18 @@ fn noise(x:f64,z:f64,seed:u64)->f64{
     lerp(a,b,fade(dz))
 }
 pub fn height(x:i64,z:i64)->i64{
-    let x=x as f64;let z=z as f64;
+    surface_height(x as f64, z as f64).round() as i64
+}
+
+pub(crate) fn surface_height(x: f64, z: f64) -> f64 {
     let broad=noise(x/320.0,z/320.0,SEED);
     let hills=noise(x/105.0,z/105.0,SEED^1);
     let detail=noise(x/32.0,z/32.0,SEED^2);
-    (40.0+72.0*broad+35.0*hills+9.0*detail).round().clamp(5.0,95.0) as i64
+    (40.0+72.0*broad+35.0*hills+9.0*detail).clamp(5.0,95.0)
+}
+
+pub(crate) fn surface_variation(x: f64, z: f64) -> f64 {
+    0.8 * noise(x / 2.0, z / 2.0, SEED ^ 3)
 }
 pub fn tree_seed(x:i64,z:i64)->bool{
     let h=height(x,z);

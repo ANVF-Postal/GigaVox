@@ -27,6 +27,7 @@ cargo run --release --bin viewer
 | Control | Action |
 |---|---|
 | Tab | Toggle free flight |
+| F1 | Visit the terrain detail plot |
 | WASD, Q/E | Move, descend/ascend |
 | Shift, scroll | Boost, adjust speed |
 | 1–5 | Select material (5 = luminous) |
@@ -63,5 +64,11 @@ Living Light I: real-time hard sunlight shadows and short-range ray-sampled ambi
 Voxel Artistry I: six selectable exhibits (three crystals, branching tree, mossy rock, fern). F10 selects next, F7 visits selected. All natural assets share 15.625 mm pitch; tree has 4 m cubic bounds. Existing shadow/AO, local carving, rotation and object detail controls apply. Natural assets form a fixed demonstration garden; no world-wide detailed vegetation scatter or asset streaming yet. See roadmap for staged soft shadows, indirect illumination and temporal accumulation before path tracing.
 
 World Foundation I: incoming terrain is integrated into the existing GPU node arena, preserving overlapping roots; console reports worker time, integration time and node/page upload bytes. Full page table upload and main-thread integration remain, and GPU growth still requires a full node upload. No control changes. This is a preparatory scalability slice, not yet distance-based world LOD.
+
+### World Detail I terrain test
+
+Run `cargo run --locked --release --bin viewer` and press F1 to fly to the plot near world origin. The central 32 × 32 m uses 25 cm terrain samples, surrounded by a 50 cm band out to the edge of a 64 × 64 m plot. Beyond the plot, generated terrain uses the original 1 m samples. Fly close to the ground and out across a band to compare the slopes and silhouettes. The bands are fixed in world space for this test.
+
+Use Z to select a 0.25 m brush and try carving or placing across the x=0 or z=0 tile boundary. Fly far enough to unload the plot, then use F1 to return with streaming enabled. After streaming reports Ready, check both the placement and the carved space. Edits are retained during the session. The test uses the existing free-flight camera, terrain grid, and streaming path.
 
 World Foundation II: terrain integration/encoding now runs on a worker while the old GPU snapshot stays visible. Incoming data uploads in batches of at most 4 MiB/64 writes per redraw, then the new node/page buffers publish together. This retains a second GPU arena/page pair and copies the active node prefix on GPU each transition. Editing is temporarily paused during Integrating/Uploading (not Generating); F4 completes an in-flight handoff then stops. Console reports worker phase timings, GPU copy bytes and maximum upload batch CPU time. No visual or LOD changes; performance validation pending.
