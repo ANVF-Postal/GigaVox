@@ -12,6 +12,8 @@ pub const SLOTS: usize = 64;
 pub const MAX_EDGE: usize = 256;
 pub const ARENA_WORDS: usize = 8 * 1024 * 1024;
 pub const STEP: f64 = 1.0 / 120.0;
+const SLEEP_STEPS: u16 = 120;
+const REST_SPEED: f64 = 0.08;
 const PITCH: f64 = SUBUNITS as f64;
 
 // A local hierarchy avoids scanning the entire crown for every impact probe.
@@ -369,7 +371,7 @@ impl Body {
         if self.grabbed.is_some() {
             self.wake();
         }
-        if self.quiet_contacts >= 60 {
+        if self.quiet_contacts >= SLEEP_STEPS {
             return;
         }
         let start = self.object.pose();
@@ -411,7 +413,8 @@ impl Body {
         });
         let Some((mut blocked, mut contact)) = hit else {
             self.object.set_pose(pose_at(1.));
-            if self.velocity.length() > 0.25 {
+            if self.velocity.length() + self.spin.length() * self.radius_squared.sqrt() > REST_SPEED
+            {
                 self.quiet_contacts = 0;
             }
             return;
@@ -453,9 +456,9 @@ impl Body {
         self.velocity += normal * impulse;
         self.spin += lever * impulse * inverse_inertia;
         let tangent = self.velocity - normal * self.velocity.dot(normal);
-        let friction = (impulse * 0.45).min(tangent.length());
+        let friction = (impulse * 0.32).min(tangent.length());
         self.velocity -= tangent.normalize_or_zero() * friction;
-        self.spin *= 0.93;
+        self.spin *= 0.985;
 
         // Resolve the rest of the step along the surface. Retrying the full
         // down-and-forward move at time zero would pin the body at first touch.
@@ -483,9 +486,11 @@ impl Body {
             }
         }
         self.object.set_pose(slide);
-        if self.velocity.length() < 0.25 && self.spin.length() < 0.4 && normal.y > 0.25 {
+        if self.velocity.length() + self.spin.length() * self.radius_squared.sqrt() < REST_SPEED
+            && normal.y > 0.25
+        {
             self.quiet_contacts += 1;
-            if self.quiet_contacts >= 60 {
+            if self.quiet_contacts >= SLEEP_STEPS {
                 self.velocity = DVec3::ZERO;
                 self.spin = DVec3::ZERO;
             }
@@ -563,9 +568,61 @@ fn interpolate(a: Pose, b: Pose, t: f64) -> Pose {
     .unwrap()
 }
 
+fn advance_pair(world: &World, a: &mut Body, b: &mut Body, time: f64) {
+    let speed =
+        |body: &Body| body.velocity.length() + body.spin.length() * body.radius_squared.sqrt();
+    let steps = ((speed(a) + speed(b)) * time * PITCH * 2.)
+        .ceil()
+        .clamp(1., 64.) as usize;
+    let dt = time / steps as f64;
+    let common = (a.mass * a.velocity + b.mass * b.velocity) / (a.mass + b.mass);
+    for _ in 0..steps {
+        let propose = |body: &Body, velocity: DVec3, spin: DVec3| {
+            let pose = body.object.pose();
+            let rot = DQuat::from_scaled_axis(spin * dt) * pose.rotation();
+            Pose::new(
+                pose.point_to_world(body.centre) + velocity * dt - rot * body.centre,
+                rot,
+            )
+            .unwrap()
+        };
+        let clear = |body: &Body, p: Pose| {
+            body.contacts
+                .hit(world, &ContactPose::new(p), &body.samples)
+                .is_none()
+        };
+        let pa = propose(a, a.velocity, a.spin);
+        let pb = propose(b, b.velocity, b.spin);
+        if clear(a, pa)
+            && clear(b, pb)
+            && pair_contact(a, pa, b, pb).is_none()
+            && pair_contact(b, pb, a, pa).is_none()
+        {
+            a.object.set_pose(pa);
+            b.object.set_pose(pb);
+        } else {
+            // Preserve shared translation without increasing overlap. Resolve
+            // axes separately so a supporting floor still permits sliding.
+            for axis in [0, 2, 1] {
+                if common[axis].abs() < 1e-8 {
+                    continue;
+                }
+                let mut velocity = DVec3::ZERO;
+                velocity[axis] = common[axis];
+                let pa = propose(a, velocity, DVec3::ZERO);
+                let pb = propose(b, velocity, DVec3::ZERO);
+                if clear(a, pa) && clear(b, pb) {
+                    a.object.set_pose(pa);
+                    b.object.set_pose(pb);
+                }
+            }
+        }
+    }
+}
+
 /// Resolve swept pairs after terrain integration. Contact impulses act at the
 /// sampled point and transfer both linear and angular momentum.
-pub fn collide(bodies: &mut [Body], previous: &[Pose]) {
+pub fn collide(world: &World, bodies: &mut [Body], previous: &[Pose]) {
     for i in 0..bodies.len() {
         let (left, right) = bodies.split_at_mut(i + 1);
         let a = &mut left[i];
@@ -618,6 +675,10 @@ pub fn collide(bodies: &mut [Body], previous: &[Pose]) {
                 b.velocity -= impulse / b.mass;
                 a.spin += ra.cross(impulse) * ia;
                 b.spin -= rb.cross(impulse) * ib;
+                // Consume the remaining time with the post-impact velocities.
+                // A persistent contact may constrain relative motion while the
+                // pair still has substantial common motion along the surface.
+                advance_pair(world, a, b, STEP * (1. - clear));
                 a.wake();
                 b.wake();
                 break;
@@ -671,6 +732,41 @@ mod tests {
     }
 
     #[test]
+    fn touching_bodies_keep_shared_sideways_motion_on_impact() {
+        let world = World::default();
+        let mut bodies: Vec<_> = [0, 4]
+            .into_iter()
+            .enumerate()
+            .map(|(i, x)| {
+                let mut b = Body::from_leaves(
+                    &[Leaf {
+                        lo: [x, 32, 0],
+                        edge: 4,
+                        material: 4,
+                    }],
+                    100 + i as u64,
+                )
+                .unwrap()
+                .0;
+                b.velocity = DVec3::new(if i == 0 { 0.5 } else { -0.5 }, 0., 1.);
+                b.spin = DVec3::ZERO;
+                b
+            })
+            .collect();
+        let poses: Vec<_> = bodies.iter().map(|b| b.object.pose()).collect();
+        for b in &mut bodies {
+            b.tick(&world, DVec3::ZERO, DVec3::Z);
+        }
+        collide(&world, &mut bodies, &poses);
+        assert!(bodies[0].velocity.x < 0.5);
+        for (body, old) in bodies.iter().zip(poses) {
+            let dz = body.object.pose().point_to_world(body.centre).z
+                - old.point_to_world(body.centre).z;
+            assert!((dz - STEP).abs() < 1e-5, "sideways displacement {dz}");
+        }
+    }
+
+    #[test]
     fn thrown_piece_transfers_momentum_to_another_body() {
         let leaf = Leaf {
             lo: [0, 32, 0],
@@ -696,7 +792,7 @@ mod tests {
             for b in &mut bodies {
                 b.tick(&world, DVec3::ZERO, DVec3::X);
             }
-            collide(&mut bodies, &poses);
+            collide(&world, &mut bodies, &poses);
         }
         assert!(bodies[1].velocity.x > 1.);
         assert!(bodies[0].velocity.x < 8.);

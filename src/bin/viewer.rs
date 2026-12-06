@@ -786,7 +786,7 @@ async fn run() {
                                     body.tick(&world,grip_eye,forward.as_dvec3());
                                 }
                             }
-                            rigid::collide(&mut bodies,&previous);
+                            rigid::collide(&world,&mut bodies,&previous);
                             physics_time -= rigid::STEP;
                         }
                         if grass_visible && grass_dirty {

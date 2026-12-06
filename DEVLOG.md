@@ -178,3 +178,7 @@ Cut searches follow face connections to bedrock without a leaf-count cutoff. The
 ### Cutting and throwing fragments in Spring Ravine
 
 The terrain brush now carves moving solids in their local grid. Connected remnants keep their colors and inherit the parent's velocity at each new centre of mass. The grip follows the closest surviving voxel when a cut removes the original anchor. Mesh arena and fragment limits are checked before publishing the edit. Alt steadies the grab target while aiming. Swept contact samples exchange impulses between moving bodies. The brook refreshes moving obstacles at each fluid step and applies approximate buoyancy and drag using local cell fill and flux. Body cuts and poses remain session-local.
+
+### Rigid-body contact tuning
+
+After a pair impact the solver advances the remaining fraction of the step with the updated velocities. When contact constrains the pair, both pieces can still slide together along terrain. Rest detection now includes the speed of the rotating body's outer edge, and supported bodies need 120 quiet contacts before sleeping. Ground friction and angular damping are lighter. To try the change, throw one tree fragment across the bank at a shallow angle into another.
