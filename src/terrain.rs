@@ -1,5 +1,5 @@
 //! Seeded two-dimensional gradient noise. Sample global metre coordinates.
-pub const GENERATOR_VERSION:u32=5;
+pub const GENERATOR_VERSION:u32=6;
 pub const SEED:u64=0x47696761566f7832;
 fn hash(x:i64,z:i64,seed:u64)->u64{
     let mut h=seed^(x as u64).wrapping_mul(0x9e3779b97f4a7c15)^(z as u64).wrapping_mul(0xbf58476d1ce4e5b9);

@@ -10,8 +10,13 @@ Experimental open-source multiresolution voxel engine and interactive sandbox/ed
 - [Research notebook](RESEARCH.md) — candidate techniques and experiments.
 - [Development log](DEVLOG.md) — implementation history and user validation.
 
-## Current development status
-Validated baseline through Micro Matter III: moving terrain window and session edit journal, independent compressed microvoxel exhibits up to 256³ per metre, non-destructive object detail settings. Living Light I direct shadows, AO and luminous material validated. Voxel Artistry I adds natural reference assets; validation pending. Disk saves, physics, fluids, terrain LOD and indirect illumination remain planned.
+## Spring Ravine
+
+Run `cargo run --release --locked --bin viewer`. This branch opens in a 48 × 48 m ravine with a winding channel, rock arch and wooded banks. All solid surfaces use 6.25 cm voxels. The design reference is John Lin’s [Waterfalls, Rivers and Tunnels](https://www.youtube.com/watch?v=1R5WFZk86kE).
+
+Press **I** to visit the ledge. The spring feeds an 8 m simulation volume using 25 cm water cells. Carve into the bank or place blocks in the channel to change the flow. **F1** returns to the walking viewpoint and **P** toggles walking. Press **T** and left-click on a fresh level to sever a trunk. The upper tree rotates to a collision-checked landing and becomes editable terrain again. The fall currently resolves on the edit frame. Grass is decorative.
+
+Terrain edits save to `spring-ravine.save`. Water starts flowing from the spring on each launch. Older sections below describe earlier experiments.
 
 ## Windows setup
 Install Git, Rust via rustup (stable MSVC toolchain), and Visual Studio Build Tools with Desktop development with C++ and Windows SDK. VS Code with rust-analyzer is optional.

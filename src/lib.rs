@@ -14,6 +14,9 @@ pub mod residency;
 pub mod save;
 pub mod forest;
 pub mod meadow;
+pub mod ravine;
+pub mod brook;
+mod felling;
 pub mod detachment;
 pub mod forest_sim;
 

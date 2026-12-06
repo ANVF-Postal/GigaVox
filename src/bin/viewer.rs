@@ -9,8 +9,9 @@ use gpu_bricks::{Pool,MAX_TILES,page_words};
 use streaming::{Integration,Prepared,UploadCursor};
 #[path = "../player.rs"] mod player;
 use player::{Player, Terrain};
-use gigavox::{forest, forest_sim, World};
-use gigavox::residency::{EditJournal,generate_region,terrain_height,record_edit,generate_incoming,in_window};
+use gigavox::{forest, brook, ravine, World};
+use gigavox::residency::{EditJournal,terrain_height,record_edit,generate_incoming,in_window};
+use gigavox::ravine::generate as generate_region;
 use gigavox::material::MaterialRegistry;
 use gigavox::changes::{ChangeTracker, Fill};
 use gigavox::volume::{Bounds,ReadVolume};
@@ -40,19 +41,14 @@ const FLY_REACH_M: f32 = 512.0;
 const WALK_REACH_M: f32 = 6.0;
 
 fn detail_plot_eye() -> Vec3 {
-    Vec3::new(-3.0, terrain_height(-3, -3) as f32 + 2.5, -3.0)
+    Vec3::new(-3.0, ravine::top(-48,-48) as f32 / TERRAIN_SCALE + 1.8,-3.0)
 }
-
-fn forest_interaction_view(at_log: bool) -> (Vec3, Vec3) {
-    let site = forest::metres(if at_log { forest::log_site() } else { forest::pool_origin() }).as_vec3();
-    let target = if at_log { Vec3::new(1.25, 1.3, 0.25) } else { Vec3::new(3.75, 1.25, 3.75) };
-    let view = if at_log { Vec3::new(0.0, 0.6, 3.0) } else { Vec3::new(3.0, 0.9, 0.0) };
-    (site + target + view, -view.normalize())
+fn spring_view() -> (Vec3, Vec3) {
+    (Vec3::new(5.0,13.4,1.0), Vec3::new(-0.2,-0.75,1.0).normalize())
 }
-
 fn pine_view() -> (Vec3, Vec3) {
-    let height = gigavox::terrain::height(27, 8) as f32;
-    (Vec3::new(26.78, height + 2.03, 6.0), Vec3::Z)
+    let y=ravine::top(96,-64) as f32/TERRAIN_SCALE;
+    (Vec3::new(5.83,y+0.75,-6.0),Vec3::Z)
 }
 
 fn initial_world(journal: &EditJournal) -> World {
@@ -72,7 +68,7 @@ fn main() {
 async fn run() {
     let save_path = std::env::var_os("GIGAVOX_SAVE")
         .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "living-forest.save".into());
+        .unwrap_or_else(|| "spring-ravine.save".into());
     let mut journal = match gigavox::save::load(&save_path) {
         Ok(journal) => journal,
         Err(error) => {
@@ -140,7 +136,7 @@ async fn run() {
     let pitches:Vec<usize>=exhibits.iter().map(|o|o.volume().descriptor().pitch.samples_per_metre() as usize).collect();
     let mut exhibit_angles=vec![0.45f64,0.45,0.45,0.0,0.0,0.0];
     let mut active_exhibit=0usize;
-    let mut show_exhibit=true;
+    let mut show_exhibit=false;
     let mut trees:Vec<_>=exhibits.iter().zip(&edges).map(|(obj,&edge)|MicroTree::build(edge,&micro_demo::packed(obj))).collect();
     let mut offsets=vec![0usize;exhibits.len()];
     let mut object_data=Vec::<u32>::new();
@@ -149,17 +145,13 @@ async fn run() {
         object_data.extend_from_slice(trees[i].words());
         println!("Asset {} {}: {}^3, {:.4} mm pitch, {} sparse GPU bytes vs {} dense bytes",obj.id(),names[i],edges[i],1000.0/pitches[i] as f64,trees[i].words().len()*4,edges[i].pow(3)*4);
     }
-    let (log_slot, water_slot) = (exhibits.len(), exhibits.len() + 1);
-    let mut forest_log = forest_sim::FallingLog::new();
-    let log_offset = object_data.len();
-    let mut log_mesh = forest_log.mesh();
-    object_data.extend_from_slice(log_mesh.words());
-    let mut water = forest_sim::Pool::new();
+    let water_slot=exhibits.len();
+    let mut water=brook::Brook::new();
     let mut water_dirty = true;
     let water_offset = object_data.len();
-    let water_capacity = forest_sim::Pool::max_mesh_words();
+    let water_capacity = brook::Brook::max_mesh_words();
     object_data.resize(water_offset + water_capacity, 0);
-    let mut log_clock = 0.0;
+
     let mut water_clock = 0.0;
     let grass_slot = water_slot + 1;
     let grass_capacity = MicroTree::build(gigavox::meadow::EDGE, &vec![1; gigavox::meadow::EDGE.pow(3)]).words().len();
@@ -194,15 +186,14 @@ async fn run() {
     let mut angle = 0.6f32;
     let mut last = Instant::now();
     let mut minimized = false;
-    let mut free = false;
+    let mut free = true;
     let mut player: Option<Player> = None;
     let mut captured = false;
     let mut keys = HashSet::new();
-    let mut eye = Vec3::new((window_min[0]+tiles/2) as f32*128.0+angle.cos()*(tiles as f32*75.0),175.0,(window_min[1]+tiles/2) as f32*128.0+angle.sin()*(tiles as f32*75.0));
-    let initial = (Vec3::new((window_min[0]+tiles/2) as f32*128.0,40.0,(window_min[1]+tiles/2) as f32*128.0)-eye).normalize();
-    let mut yaw = initial.z.atan2(initial.x);
-    let mut pitch = initial.y.asin();
-    let mut speed = 24.0f32;
+    let mut eye = detail_plot_eye();
+    let mut yaw = std::f32::consts::FRAC_PI_4;
+    let mut pitch = -0.25f32;
+    let mut speed = 3.0f32;
     let mut material = 3u16;
     let materials=MaterialRegistry::sandbox();
     let lamp=materials.get(5).expect("luminous material");
@@ -225,7 +216,7 @@ async fn run() {
     let mut snap=0u32;
     let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: orbit/free flight; P: walk/free flight; WASD: move; Space: jump or pause orbit; E/Q: fly up/down; Shift: move faster; wheel: flight speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; F1: visit forest clearing; T: visit a cuttable pine; U: visit suspended log; I: visit pool outlet; Ctrl+S: save terrain; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; F12: toggle terrain LOD; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
+    println!("Tab: orbit/free flight; P: walk/free flight; WASD: move; Space: jump or pause orbit; E/Q: fly up/down; Shift: move faster; wheel: flight speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; F1: visit forest clearing; T: visit a cuttable pine; I: visit spring waterfall; Ctrl+S: save terrain; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; F12: toggle terrain LOD; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -247,9 +238,9 @@ async fn run() {
                                 KeyCode::Tab => {
                                     free=!free; keys.clear();
                                     player = None;
-                                    if !free {eye=Vec3::new((window_min[0]+tiles/2) as f32*128.0+angle.cos()*(tiles as f32*75.0),175.0,(window_min[1]+tiles/2) as f32*128.0+angle.sin()*(tiles as f32*75.0));}
+                                    if !free {eye=Vec3::new(angle.cos()*18.0,19.0,angle.sin()*18.0);}
                                     if free {
-                                        let f=(Vec3::new((window_min[0]+tiles/2) as f32*128.0,40.0,(window_min[1]+tiles/2) as f32*128.0)-eye).normalize();
+                                        let f=(Vec3::new(3.5,10.0,4.0)-eye).normalize();
                                         yaw=f.z.atan2(f.x); pitch=f.y.asin();
                                         captured=capture(&window);
                                     } else { release(&window); captured=false; }
@@ -292,14 +283,14 @@ async fn run() {
                                     pitch = -0.3;
                                     speed = 3.0;
                                 },
-                                KeyCode::KeyU | KeyCode::KeyI | KeyCode::KeyT => {
-                                    let at_log = key == KeyCode::KeyU;
+                                KeyCode::KeyI | KeyCode::KeyT => {
+
                                     player = None;
                                     free = true;
                                     keys.clear();
                                     captured = capture(&window);
                                     let at_pine = key == KeyCode::KeyT;
-                                    let (target_eye, direction) = if at_pine { pine_view() } else { forest_interaction_view(at_log) };
+                                    let (target_eye, direction) = if at_pine { pine_view() } else { spring_view() };
                                     eye = target_eye;
                                     yaw = direction.z.atan2(direction.x);
                                     pitch = direction.y.asin();
@@ -371,15 +362,6 @@ async fn run() {
                             edit_bytes=changed.len()*4;
                             active_exhibit=i;
                             println!("Object {}: microvoxel removed at {:?}; {edit_bytes} B uploaded (sample and hierarchy summaries)",exhibits[i].id(),h.cell);
-                        }
-                    }
-                    else if let Some((_,hit)) = visible_object_hit(std::slice::from_ref(&forest_log.object), in_window([0,-1],window_min,tiles),
-                        &world,eye,direction(yaw,pitch),window_min,tiles,reach) {
-                        if button==MouseButton::Left {
-                            forest_log.carve(hit.cell);
-                            for index in log_mesh.remove(hit.cell).expect("picked log cache sample") {
-                                queue.write_buffer(&object_buffer, ((log_offset+index)*4) as u64, bytemuck::bytes_of(&log_mesh.words()[index]));
-                            }
                         }
                     }
                     else if let Some(hit)=picking::pick_window(&world,eye*TERRAIN_SCALE,direction(yaw,pitch),reach*TERRAIN_SCALE,window_min,tiles) {
@@ -473,8 +455,8 @@ async fn run() {
                                     grass_dirty |= !drops.is_empty() || (0..3).all(|a| hi[a]>grass[a] && origin[a]<grass[a]+gigavox::meadow::EDGE as i64);
                                     water_dirty |= !drops.is_empty();
                                     save_dirty = true;
-                                    let pool_min = forest::pool_origin();
-                                    let pool_edge = forest::POOL_CELL * forest::POOL_EDGE as i64;
+                                    let pool_min = ravine::SPRING;
+                                    let pool_edge = brook::CELL * brook::EDGE as i64;
                                     water_dirty |= (0..3).all(|axis| hi[axis] > pool_min[axis] && origin[axis] < pool_min[axis] + pool_edge);
                                     edit_bytes=0;
                                     if grew {
@@ -541,8 +523,8 @@ async fn run() {
                         }
                     } else {
                         if orbit {angle+=dt*0.25;}
-                        eye=Vec3::new((window_min[0]+tiles/2) as f32*128.0+angle.cos()*(tiles as f32*75.0),175.0,(window_min[1]+tiles/2) as f32*128.0+angle.sin()*(tiles as f32*75.0));
-                        forward=(Vec3::new((window_min[0]+tiles/2) as f32*128.0,40.0,(window_min[1]+tiles/2) as f32*128.0)-eye).normalize();
+                        eye=Vec3::new(angle.cos()*18.0,19.0,angle.sin()*18.0);
+                        forward=(Vec3::new(3.5,10.0,4.0)-eye).normalize();
                     }
                     // Keep the old window live while a worker generates only incoming tiles.
                     // Edits made during generation are replayed at commit time.
@@ -680,22 +662,15 @@ async fn run() {
                     let right=forward.cross(Vec3::Y).normalize();
                     let up=right.cross(forward);
                     let handoff=integrating.is_some()||uploading.is_some();
-                    let log_visible = in_window([0,-1],window_min,tiles);
+                    let grass_visible = in_window([0,-1],window_min,tiles);
                     let water_visible = in_window([0,0],window_min,tiles);
                     if !handoff {
-                        if water_visible && grass_dirty {
+                        if grass_visible && grass_dirty {
                             for frame in 0..gigavox::meadow::FRAMES {
                                 let mesh = gigavox::meadow::mesh(&world,frame);
                                 queue.write_buffer(&object_buffer, ((grass_base + frame*grass_capacity)*4) as u64, bytemuck::cast_slice(mesh.words()));
                             }
                             grass_dirty = false;
-                        }
-                        if log_visible {
-                            log_clock += f64::from(dt);
-                            while log_clock >= 1.0/120.0 {
-                                forest_log.advance(&world, 1.0/120.0);
-                                log_clock -= 1.0/120.0;
-                            }
                         }
                         if water_visible {
                             if water_dirty {
@@ -716,9 +691,7 @@ async fn run() {
                     let editing=!handoff && (detail==0 || !show_exhibit);
                     let reach = if player.is_some() { WALK_REACH_M } else if terrain_lod && !reference { 24.0 } else { FLY_REACH_M };
                     let object_hit=if free && editing {visible_object_hit(&exhibits,show_exhibit,&world,eye,forward,window_min,tiles,reach)}else{None};
-                    let log_hit = free && editing && visible_object_hit(std::slice::from_ref(&forest_log.object), log_visible,
-                        &world,eye,forward,window_min,tiles,reach).is_some();
-                    let selected=if free && editing && object_hit.is_none() && !log_hit {picking::pick_window(&world,eye*TERRAIN_SCALE,forward,reach*TERRAIN_SCALE,window_min,tiles)}else{None};
+                    let selected=if free && editing && object_hit.is_none() {picking::pick_window(&world,eye*TERRAIN_SCALE,forward,reach*TERRAIN_SCALE,window_min,tiles)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|{
                         let p=brush_origin(&h,brush,snap,aligned,false).unwrap_or(h.cell);
                         [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
@@ -737,9 +710,8 @@ async fn run() {
                         data[j+3]=axis(DVec3::Z).extend(span as f32).to_array();
                     }
                     for (slot, origin, edge, pitch, offset, visible) in [
-                        (log_slot, forest_log.object.pose().point_to_world(DVec3::ZERO), forest::LOG_EDGE, 8.0, log_offset, log_visible),
-                        (grass_slot, forest::metres(gigavox::meadow::origin()), gigavox::meadow::EDGE, 16.0, grass_base + (start.elapsed().as_millis() as usize / 220 % gigavox::meadow::FRAMES)*grass_capacity, water_visible),
-                        (water_slot, forest::metres(forest::pool_origin()), forest::POOL_EDGE, 2.0, water_offset, water_visible),
+                        (grass_slot, forest::metres(gigavox::meadow::origin()), gigavox::meadow::EDGE, 16.0, grass_base + (start.elapsed().as_millis() as usize / 220 % gigavox::meadow::FRAMES)*grass_capacity, grass_visible),
+                        (water_slot, forest::metres(ravine::SPRING), brook::EDGE, 4.0, water_offset, water_visible),
                     ] {
                         let j = 6 + slot * 4;
                         data[j] = (origin.as_vec3() * TERRAIN_SCALE).extend(if visible { pitch / TERRAIN_SCALE } else { 0.0 }).to_array();
@@ -874,29 +846,17 @@ mod brush_tests {
         println!("Living Forest default terrain GPU payload: {} bytes", pool.bytes());
     }
     #[test]
-    fn interaction_shortcuts_aim_at_editable_support_and_bank() {
-        let mut world = World::default();
-        generate_region(&mut world, 0, -1);
-        generate_region(&mut world, 0, 0);
-        for (at_log, expected) in [(true, 4), (false, 2)] {
-            let (eye, direction) = forest_interaction_view(at_log);
-            let hit = picking::pick_window(&world, eye*TERRAIN_SCALE, direction, WALK_REACH_M*TERRAIN_SCALE, [-1,-1], 4).unwrap();
-            assert_eq!(world.get(hit.cell), expected, "{hit_cell:?}", hit_cell=hit.cell);
-        }
-    }
-
-    #[test]
     fn pine_shortcut_severs_a_generated_crown_with_one_cut() {
         let mut world = World::default();
-        generate_region(&mut world, 0, 0);
+        generate_region(&mut world, 0, -1);
         let (eye, direction) = pine_view();
-        let hit = picking::pick_window(&world, eye*TERRAIN_SCALE, direction, WALK_REACH_M*TERRAIN_SCALE, [0,0], 1).unwrap();
+        let hit = picking::pick_window(&world, eye*TERRAIN_SCALE, direction, WALK_REACH_M*TERRAIN_SCALE, [0,-1], 1).unwrap();
         let lo = brush_origin(&hit, 3, 0, false, false).unwrap();
         let hi = lo.map(|v| v+8);
         assert_eq!(world.get(hit.cell), 4);
         world.fill_box(lo, hi, 0);
-        let drops = gigavox::detachment::settle(&mut world, lo, hi, [0,0], 1, |_,_| false);
-        assert!(drops.iter().any(|d| d.distance == 8 && d.leaves.iter().any(|l| l.material == 6)));
+        let drops = gigavox::detachment::settle(&mut world, lo, hi, [0,-1], 1, |_,_| false);
+        assert!(drops.iter().any(|d| d.landed.iter().any(|(lo,_,m)| *m==4 && lo[2]>-48) && d.leaves.iter().any(|l| l.material == 6)));
     }
 
     #[test]
@@ -971,7 +931,7 @@ mod brush_tests {
         for z in 0..128 {for x in -3..3 {for y in 0..105 {
             let p=[x*gigavox::SUBUNITS,y*gigavox::SUBUNITS,z*gigavox::SUBUNITS];
             assert_eq!(a.get(p),b.get(p));
-            if z >= 32 && y <= terrain_height(x,z) { assert_ne!(a.get(p),0); }
+            if z >= ravine::RADIUS { assert_eq!(a.get(p),0); }
         }}}
         assert_eq!(a.node_count(),b.node_count());
     }

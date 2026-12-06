@@ -90,23 +90,19 @@ fn column_grounded(world: &World, mut p: Position) -> bool {
 pub struct Drop {
     pub leaves: Vec<Leaf>,
     pub distance: i64,
+    pub landed: Vec<crate::felling::Span>,
 }
 
 impl Drop {
     /// Replay in this order because a landing can overlap the original shape.
     pub fn edits(&self) -> impl Iterator<Item = (Position, Position, Material)> + '_ {
         let clear = self.leaves.iter().map(|l| (l.lo, l.hi(), 0));
-        let place = self.leaves.iter().map(|l| {
-            let dst = l.shifted(-self.distance);
-            (dst.lo, dst.hi(), dst.material)
-        });
-        clear.chain(place)
+        clear.chain(self.landed.iter().copied())
     }
 
     pub fn undo(&self, world: &mut World) {
-        for &leaf in &self.leaves {
-            let dst = leaf.shifted(-self.distance);
-            world.fill_box(dst.lo, dst.hi(), 0);
+        for &(lo, hi, _) in &self.landed {
+            world.fill_box(lo, hi, 0);
         }
         for &leaf in &self.leaves {
             world.set_cell(leaf.lo, leaf.edge.trailing_zeros(), leaf.material);
@@ -168,6 +164,19 @@ pub fn settle(
         for &leaf in &component {
             world.set_cell(leaf.lo, leaf.edge.trailing_zeros(), 0);
         }
+        if let Some(landed) =
+            crate::felling::landing(world, &component, window, tiles, &intersects_player)
+        {
+            for &(a, b, m) in &landed {
+                world.fill_box(a, b, m);
+            }
+            drops.push(Drop {
+                leaves: component,
+                distance: 0,
+                landed,
+            });
+            continue;
+        }
         let mut distance = component.iter().map(|v| v.lo[1]).min().unwrap();
         for &leaf in &component {
             let mut clear = 0;
@@ -198,7 +207,15 @@ pub fn settle(
             world.fill_box(dst.lo, dst.hi(), dst.material);
         }
         if distance > 0 {
+            let landed = component
+                .iter()
+                .map(|leaf| {
+                    let dst = leaf.shifted(-distance);
+                    (dst.lo, dst.hi(), dst.material)
+                })
+                .collect();
             drops.push(Drop {
+                landed,
                 leaves: component,
                 distance,
             });

@@ -1,9 +1,9 @@
 //! Decorative wind frames share fixed world-grid roots and integer blade tips.
-use crate::{micro_tree::MicroTree, terrain, World, SUBUNITS};
+use crate::{micro_tree::MicroTree, ravine, World, SUBUNITS};
 pub const EDGE: usize = 64;
 pub const FRAMES: usize = 4;
 pub fn origin() -> [i64; 3] {
-    [0, (terrain::height(0, 0) - 1) * SUBUNITS, 0]
+    [0, ravine::top(0, -4 * SUBUNITS) - SUBUNITS, -6 * SUBUNITS]
 }
 
 pub fn mesh(world: &World, phase: usize) -> MicroTree {
@@ -42,7 +42,7 @@ mod tests {
     #[test]
     fn clearing_wind_frames_change_and_cut_ground_clears_the_blades() {
         let mut world = World::default();
-        crate::residency::generate_region(&mut world, 0, 0);
+        ravine::generate(&mut world, 0, -1);
         let still = mesh(&world, 0);
         assert_ne!(still.words()[1], 0);
         assert_ne!(still.words(), mesh(&world, 1).words());

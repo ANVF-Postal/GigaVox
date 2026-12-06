@@ -137,7 +137,7 @@ pub fn generate_region(world:&mut World,rx:i64,rz:i64){
 pub fn generate_incoming(old:[i64;2],old_tiles:i64,next:[i64;2],next_tiles:i64)->World{
     let mut incoming=World::default();
     for z in next[1]..next[1]+next_tiles{for x in next[0]..next[0]+next_tiles{
-        if !in_window([x,z],old,old_tiles){generate_region(&mut incoming,x,z);}
+        if !in_window([x,z],old,old_tiles){crate::ravine::generate(&mut incoming,x,z);}
     }}
     incoming
 }

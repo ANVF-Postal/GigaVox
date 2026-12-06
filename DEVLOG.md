@@ -158,3 +158,7 @@ All 55 automated tests and the optimized viewer check passed. The default 4 × 4
 Terrain cuts now inspect face-connected solid leaves around the brush. A disconnected component settles vertically to the first obstruction and its material edits replay with the terrain journal. The T shortcut targets a generated pine with a single trunk cut. This first implementation resolves the drop on the edit frame. The search treats an unloaded boundary or an oversized component conservatively as support. Rotation, momentum and persistent independent fractured bodies remain future work.
 
 The suspended log can be carved at its own pitch, with contact derived from the lowest surviving voxel in each column. A 4 × 4 m grass patch at the clearing cycles through four voxel wind poses and rebuilds from the changed terrain. Stone uses world-space grain and strata. Distance LOD starts disabled and remains available on F12.
+
+## Spring Ravine
+
+Generator 6 replaces the default clearing with a bounded, fine-pitch riverbed, limestone arch and sixteen cuttable trees. Startup and streaming generate the same level. The spring, ledge and outlet use local volumetric flow with terrain occupancy refreshed after edits. A tall detached wooden component can pivot toward positive Z until obstructed and settle on the terrain grid. The pose change is instantaneous. General rigid-body motion remains open. This level uses its own default terrain journal.
