@@ -14,6 +14,7 @@ pub mod artistry;
 pub mod residency;
 pub mod save;
 pub mod forest;
+pub mod fluid;
 pub mod meadow;
 pub mod ravine;
 pub mod brook;

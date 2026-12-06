@@ -182,3 +182,7 @@ The terrain brush now carves moving solids in their local grid. Connected remnan
 ### Rigid-body contact tuning
 
 After a pair impact the solver advances the remaining fraction of the step with the updated velocities. When contact constrains the pair, both pieces can still slide together along terrain. Rest detection now includes the speed of the rotating body's outer edge, and supported bodies need 120 quiet contacts before sleeping. Ground friction and angular damping are lighter. To try the change, throw one tree fragment across the bank at a shallow angle into another.
+
+### Ravine pointer tools and bounded liquid
+
+Added a bottom-right egui panel for pointer-directed editing, material selection, camera spray and viewer commands. The particle solver follows the MLS-MPM research lead in LIN_RESEARCH.md. Quadratic particle/grid transfers carry momentum and an affine velocity field. A weakly compressible pressure term, gravity and swept voxel collisions advance particles. A sparse occupancy tree publishes water to the existing renderer. This first version has an open simulation boundary and terrain collisions. Dynamic body coupling and saved water remain future work.

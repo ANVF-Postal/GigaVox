@@ -104,3 +104,9 @@ Run `cargo run --locked --release --bin viewer` from this branch. Press **F1** f
 - **Reservoir** — Press **I**. Left-click the earthen bank at the crosshair with the 0.5 m brush to open an outlet. Water moves down into the catchment. Adding material back across the outlet closes it.
 
 Aim directly at the log and left-click to carve individual 12.5 cm voxels. Terrain contact follows its remaining underside. The log keeps its orientation, and its carvings last for the session. The pool moves fixed-volume 0.5 m cells inside a closed simulation domain. Saves preserve terrain edits, including the opened bank and cut support. The simulations restart against the saved terrain. Distant render sampling uses representative point samples and can change thin silhouettes. The current resident-window memory budget still applies.
+
+### Ravine tools and camera water
+
+Run `cargo run --release --bin viewer`. The bottom-right **Ravine tools** window opens with the pointer free. Escape switches between pointer aiming and mouse look. Under **Tools**, choose a material and brush size for the chisel, or select **Spray water** and hold the left mouse button over the scene. In mouse look, spray follows the crosshair. **Commands** includes camera destinations, walking, lighting and terrain saving.
+
+For a repeatable water experiment, visit the spring using **Commands**, disable **Spring source** under **Water**, and clear the particle water. Spray into a hollow, then chisel an outlet below the waterline. The water panel shows simulated litres and CPU time per step. The bounded CPU MLS-MPM prototype uses a 25 cm transfer grid, a 120 Hz physics step and up to 4,096 particles in a 64 m cube around the ravine. Water leaving the cube drains. Particle water collides with editable terrain and lasts for the current session. The earlier grid brook, including its rigid-body interaction, remains selectable under **Water**.
