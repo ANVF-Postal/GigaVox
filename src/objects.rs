@@ -13,6 +13,7 @@ impl Pose{
         if !translation.is_finite()||!rotation.is_finite()||!n.is_finite()||n<1e-20{return Err(ObjectError::InvalidPose);}
         Ok(Self{translation,rotation:rotation.normalize()})
     }
+    pub fn rotation(self)->DQuat{self.rotation}
     pub fn point_to_world(self,p:DVec3)->DVec3{self.translation+self.rotation*p}
     pub fn point_to_local(self,p:DVec3)->DVec3{self.rotation.conjugate()*(p-self.translation)}
     pub fn direction_to_local(self,d:DVec3)->DVec3{self.rotation.conjugate()*d}

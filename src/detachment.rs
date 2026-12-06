@@ -1,4 +1,4 @@
-//! Identify face-connected components exposed by a cut and settle small islands.
+//! Identify face-connected components exposed by a cut for conversion to moving bodies.
 use crate::{root, Material, Node, Position, World, EDGE};
 use std::collections::{HashSet, VecDeque};
 
@@ -12,11 +12,6 @@ pub struct Leaf {
 impl Leaf {
     pub fn hi(self) -> Position {
         self.lo.map(|v| v + self.edge)
-    }
-    pub fn shifted(self, dy: i64) -> Self {
-        let mut p = self;
-        p.lo[1] += dy;
-        p
     }
 }
 
@@ -87,47 +82,24 @@ fn column_grounded(world: &World, mut p: Position) -> bool {
     true
 }
 
-pub struct Drop {
-    pub leaves: Vec<Leaf>,
-    pub distance: i64,
-    pub landed: Vec<crate::felling::Span>,
-}
-
-impl Drop {
-    /// Replay in this order because a landing can overlap the original shape.
-    pub fn edits(&self) -> impl Iterator<Item = (Position, Position, Material)> + '_ {
-        let clear = self.leaves.iter().map(|l| (l.lo, l.hi(), 0));
-        clear.chain(self.landed.iter().copied())
-    }
-
-    pub fn undo(&self, world: &mut World) {
-        for &(lo, hi, _) in &self.landed {
-            world.fill_box(lo, hi, 0);
-        }
-        for &leaf in &self.leaves {
-            world.set_cell(leaf.lo, leaf.edge.trailing_zeros(), leaf.material);
-        }
-    }
-}
-
-pub fn settle(
-    world: &mut World,
+/// Enumerate unsupported components adjacent to a completed terrain cut.
+pub fn disconnected(
+    world: &World,
     lo: Position,
     hi: Position,
     window: [i64; 2],
     tiles: i64,
-    intersects_player: impl Fn(Position, Position) -> bool,
-) -> Vec<Drop> {
+) -> Vec<Vec<Leaf>> {
     use crate::residency::TILE_CELLS;
     let mut seeds = Vec::new();
     neighbours(world, lo, hi, &mut |leaf| seeds.push(leaf));
     let mut seen = HashSet::new();
-    let mut drops = Vec::new();
+    let mut components = Vec::new();
     for seed in seeds {
         if seen.len() > 32000 {
             break;
         }
-        if world.get(seed.lo) != seed.material || !seen.insert(seed.lo) {
+        if !seen.insert(seed.lo) {
             continue;
         }
         let mut local = HashSet::from([seed.lo]);
@@ -161,87 +133,7 @@ pub fn settle(
         if anchored || component.is_empty() {
             continue;
         }
-        for &leaf in &component {
-            world.set_cell(leaf.lo, leaf.edge.trailing_zeros(), 0);
-        }
-        if let Some(landed) =
-            crate::felling::landing(world, &component, window, tiles, &intersects_player)
-        {
-            for &(a, b, m) in &landed {
-                world.fill_box(a, b, m);
-            }
-            drops.push(Drop {
-                leaves: component,
-                distance: 0,
-                landed,
-            });
-            continue;
-        }
-        let mut distance = component.iter().map(|v| v.lo[1]).min().unwrap();
-        for &leaf in &component {
-            let mut clear = 0;
-            let mut blocked = distance + 1;
-            while clear + 1 < blocked {
-                let d = (clear + blocked) / 2;
-                let a = leaf.shifted(-d).lo;
-                let mut b = leaf.hi();
-                b[1] = leaf.lo[1];
-                let bounds = crate::volume::Bounds::new(a, b).unwrap();
-                if intersects_player(a, b)
-                    || world.intersects_solid(bounds, |p, e| {
-                        (0..3).all(|i| p[i] < b[i] && p[i] + e > a[i])
-                    })
-                {
-                    blocked = d;
-                } else {
-                    clear = d;
-                }
-            }
-            distance = clear;
-            if distance == 0 {
-                break;
-            }
-        }
-        for &leaf in &component {
-            let dst = leaf.shifted(-distance);
-            world.fill_box(dst.lo, dst.hi(), dst.material);
-        }
-        if distance > 0 {
-            let landed = component
-                .iter()
-                .map(|leaf| {
-                    let dst = leaf.shifted(-distance);
-                    (dst.lo, dst.hi(), dst.material)
-                })
-                .collect();
-            drops.push(Drop {
-                landed,
-                leaves: component,
-                distance,
-            });
-        }
+        components.push(component);
     }
-    drops
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn cut_trunk_drops_connected_crown_and_preserves_leaf_materials() {
-        let mut w = World::default();
-        w.fill_box([-16, 0, -16], [16, 16, 16], 3);
-        w.fill_box([0, 16, 0], [4, 32, 4], 4);
-        w.fill_box([-4, 32, -4], [8, 36, 8], 6);
-        w.fill_box([0, 20, 0], [4, 24, 4], 0);
-        let drops = settle(&mut w, [0, 20, 0], [4, 24, 4], [-1, -1], 4, |_, _| false);
-        assert_eq!(drops.len(), 1);
-        assert_eq!(drops[0].distance, 4);
-        assert_eq!(w.get([-3, 28, -3]), 6);
-        assert_eq!(w.get([0, 20, 0]), 4);
-        assert_eq!(w.get([0, 34, 0]), 0);
-        drops[0].undo(&mut w);
-        assert_eq!(w.get([-3, 32, -3]), 6);
-        assert_eq!(w.get([0, 20, 0]), 0);
-    }
+    components
 }

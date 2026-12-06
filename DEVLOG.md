@@ -162,3 +162,7 @@ The suspended log can be carved at its own pitch, with contact derived from the 
 ## Spring Ravine
 
 Generator 6 replaces the default clearing with a bounded, fine-pitch riverbed, limestone arch and sixteen cuttable trees. Startup and streaming generate the same level. The spring, ledge and outlet use local volumetric flow with terrain occupancy refreshed after edits. A tall detached wooden component can pivot toward positive Z until obstructed and settle on the terrain grid. The pose change is instantaneous. General rigid-body motion remains open. This level uses its own default terrain journal.
+
+## Spring Ravine rigid bodies
+
+The terrain brush now converts supported-size disconnected shapes into local voxel bodies. Terrain extraction and GPU updates commit together. A 120 Hz solver integrates translation and angular velocity, samples terrain contacts along the proposed motion, and damps resting contacts. Middle click acquires a visible body within 6 m. A damped spring pulls the selected point toward the aim, and a second click launches the body. The current body limit is eight pieces, each at most 64 voxels across its longest dimension. Body motion and extraction last for the session. Terrain edits save using the existing journal.

@@ -1,7 +1,7 @@
 @group(0) @binding(0) var<storage, read> cells: array<u32>;
 @group(0) @binding(2) var<storage, read> pages: array<u32>;
 struct Object { origin:vec4<f32>, x:vec4<f32>, y:vec4<f32>, z:vec4<f32> }
-struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, objects:array<Object,9>, sun:vec4<f32>, lighting:vec4<f32>, lamp:vec4<f32>, lamp_color:vec4<f32>, lod:vec4<f32> }
+struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, objects:array<Object,16>, sun:vec4<f32>, lighting:vec4<f32>, lamp:vec4<f32>, lamp_color:vec4<f32>, lod:vec4<f32> }
 @group(0) @binding(3) var<storage,read> object_cells: array<u32>;
 @group(0) @binding(1) var<uniform> cam: Camera;
 
@@ -264,7 +264,7 @@ fn scene_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,primary:bool)->SurfaceHit{
     let reference=primary && cam.viewport.w>=0.5;
     var nearest=no_hit();
     var limit=reach;
-    for(var j=0u;j<min(u32(cam.sun.w),9u);j++){
+    for(var j=0u;j<min(u32(cam.sun.w),16u);j++){
         let h=object_hit(eye,rd,cam.objects[j],limit,reference);
         if h.t>=0.0 && h.t<limit{
             nearest=h;
@@ -279,7 +279,7 @@ fn scene_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,primary:bool)->SurfaceHit{
 // Secondary queries use the same geometry and never call the lighting routine.
 fn blocked(eye:vec3<f32>,rd:vec3<f32>,reach:f32)->bool{
     if terrain_hit(eye,rd,reach,false,false).t>=0.0{return true;}
-    for(var j=0u;j<min(u32(cam.sun.w),9u);j++){
+    for(var j=0u;j<min(u32(cam.sun.w),16u);j++){
         if object_hit(eye,rd,cam.objects[j],reach,false).t>=0.0{return true;}
     }
     return false;

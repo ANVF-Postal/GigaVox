@@ -14,9 +14,9 @@ Experimental open-source multiresolution voxel engine and interactive sandbox/ed
 
 Run `cargo run --release --locked --bin viewer`. This branch opens in a 48 × 48 m ravine with a winding channel, rock arch and wooded banks. All solid surfaces use 6.25 cm voxels. The design reference is John Lin’s [Waterfalls, Rivers and Tunnels](https://www.youtube.com/watch?v=1R5WFZk86kE).
 
-Press **I** to visit the ledge. The spring feeds an 8 m simulation volume using 25 cm water cells. Carve into the bank or place blocks in the channel to change the flow. **F1** returns to the walking viewpoint and **P** toggles walking. Press **T** and left-click on a fresh level to sever a trunk. The upper tree rotates to a collision-checked landing and becomes editable terrain again. The fall currently resolves on the edit frame. Grass is decorative.
+Press **I** to visit the ledge. The spring feeds an 8 m simulation volume using 25 cm water cells. Carve into the bank or place blocks in the channel to change the flow. **F1** returns to the walking viewpoint and **P** toggles walking. Press **T** and left-click on a fresh level to sever a trunk. Watch the crown fall and rotate against the bank, then aim at it and **middle-click** to grab it. Move or look around to carry it and **middle-click again** to throw it. **Esc** releases the held body when releasing the mouse. Try the same sequence with a supported span of ordinary terrain blocks. Grass is decorative.
 
-Terrain edits save to `spring-ravine.save`. Water starts flowing from the spring on each launch. Older sections below describe earlier experiments.
+The first physics pass supports eight detached pieces of up to 4 m per axis. Moving bodies contact solid terrain. Body stacking, walking on bodies, cutting bodies and water coupling are future work. Terrain brush edits save to `spring-ravine.save`. Body poses and automatic terrain extraction are session-local, so on reload terrain regenerates with the saved brush cuts. Water starts flowing from the spring on each launch. Older sections below describe earlier experiments.
 
 ## Windows setup
 Install Git, Rust via rustup (stable MSVC toolchain), and Visual Studio Build Tools with Desktop development with C++ and Windows SDK. VS Code with rust-analyzer is optional.

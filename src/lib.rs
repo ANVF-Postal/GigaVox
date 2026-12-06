@@ -16,7 +16,7 @@ pub mod forest;
 pub mod meadow;
 pub mod ravine;
 pub mod brook;
-mod felling;
+pub mod rigid;
 pub mod detachment;
 pub mod forest_sim;
 
