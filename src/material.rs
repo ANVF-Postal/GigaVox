@@ -45,6 +45,8 @@ impl MaterialRegistry {
             (3,"Stone",[0.52,0.54,0.57],2600.0),
             (4,"Wood",[0.66,0.32,0.11],650.0),
             (5,"Luminous",[0.8,0.32,0.06],2400.0),
+            (6,"Pine needles",[0.085,0.28,0.17],350.0),
+            (7,"Young pine needles",[0.20,0.40,0.20],350.0),
         ] {
             r.register(id,MaterialDefinition { name:name.into(),albedo,roughness:0.85,
                 density_kg_m3:density,friction:0.65,restitution:0.1,emissive:if id==5 {[1.0,0.55,0.12]}else{[0.0;3]} })
@@ -68,7 +70,7 @@ mod tests {
         let mut bad = d.clone(); bad.density_kg_m3 = f32::NAN;
         assert_eq!(r.register(99,bad),Err(MaterialError::InvalidProperties));
         r.register(99,d).unwrap();
-        assert_eq!(r.iter().count(),6);
+        assert_eq!(r.iter().count(),8);
         assert_eq!(r.get(5).unwrap().emissive,[1.0,0.55,0.12]);
     }
 }

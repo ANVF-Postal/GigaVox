@@ -1,7 +1,7 @@
 @group(0) @binding(0) var<storage, read> cells: array<u32>;
 @group(0) @binding(2) var<storage, read> pages: array<u32>;
 struct Object { origin:vec4<f32>, x:vec4<f32>, y:vec4<f32>, z:vec4<f32> }
-struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, objects:array<Object,8>, sun:vec4<f32>, lighting:vec4<f32>, lamp:vec4<f32>, lamp_color:vec4<f32> }
+struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, objects:array<Object,8>, sun:vec4<f32>, lighting:vec4<f32>, lamp:vec4<f32>, lamp_color:vec4<f32>, lod:vec4<f32> }
 @group(0) @binding(3) var<storage,read> object_cells: array<u32>;
 @group(0) @binding(1) var<uniform> cam: Camera;
 
@@ -143,11 +143,23 @@ fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object,reach:f32,reference:bool)->S
     }
     return miss;
 }
+// Align the distance bands to every coarse sample grid. Rays can then skip
+// whole sampled cells without crossing into a different tier mid-cell.
+fn terrain_span(p: vec3<i32>, camera: vec3<i32>) -> i32 {
+    let distance = max(max(p.x - camera.x, camera.x - p.x - 1), max(p.z - camera.z, camera.z - p.z - 1));
+    if distance >= 16 * ROOT_EDGE { return ROOT_EDGE; }
+    if distance >= 8 * ROOT_EDGE { return ROOT_EDGE / 2; }
+    if distance >= 4 * ROOT_EDGE { return ROOT_EDGE / 8; }
+    return 1;
+}
+
 fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)->SurfaceHit{
     let offset=vec3<f32>(cam.eye.w,0.0,cam.forward.w);
     let n=i32(cam.right.w)*16;
     let extent=vec3<f32>(f32(n*ROOT_EDGE),f32(32*ROOT_EDGE),f32(n*ROOT_EDGE));
     let ro = eye+offset;
+    let viewer = vec3<i32>(vec3<f32>(cam.lod.x, 0.0, cam.lod.y) + offset);
+    let distance_lod = !reference && cam.lod.z > 0.5;
     var safe = rd;
     for(var a=0u;a<3u;a++){ if abs(safe[a])<0.000001 { safe[a]=select(-0.000001,0.000001,safe[a]>=0.0); } }
     let inv = 1.0/safe;
@@ -182,10 +194,14 @@ fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)
         let region = p / (4*ROOT_EDGE);
         let empty_region = pages[u32(n*32*n + region.x + (n/4)*(region.y + 8*region.z))] == 0u;
         let page = page_at(p);
-        let sampled=sample_cell(p,page);
-        if !reference && sampled.x == 0u && (empty_region || sampled.y>1u) {
+        // Sample the centre of the same aligned cube for camera and light rays.
+        let span_lod = select(1, terrain_span(p, viewer), distance_lod);
+        let sample_at = (p / span_lod) * span_lod + vec3<i32>(span_lod / 2);
+        let sampled = sample_cell(sample_at, page);
+        let empty_span = max(span_lod, i32(sampled.y));
+        if !reference && sampled.x == 0u && (empty_region || empty_span>1) {
             // Advance to the next brick boundary. Reconstruct cell DDA there.
-            let span = select(i32(sampled.y),4*ROOT_EDGE,empty_region);
+            let span = select(empty_span,4*ROOT_EDGE,empty_region);
             let b = p / span;
             let edge = vec3<f32>(b*span)+select(vec3<f32>(0.0),vec3<f32>(f32(span)),safe>vec3<f32>(0.0));
             let boundary = (edge-start)*inv;
@@ -211,11 +227,13 @@ fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)
             if m==3u {color=vec3<f32>(0.56,0.59,0.63);}
             if m==4u {color=vec3<f32>(0.65,0.29,0.09);}
             if m==5u {color=cam.lamp_color.xyz;}
+            if m==6u {color=vec3<f32>(0.085,0.28,0.17);}
+            if m==7u {color=vec3<f32>(0.20,0.40,0.20);}
             let emission=select(vec3<f32>(0.0),cam.lamp.xyz,m==5u);
             if primary && cam.selection.w > 0.5 && all(p >= vec3<i32>(cam.selection.xyz+offset)) && all(p < vec3<i32>(cam.selection.xyz+offset)+vec3<i32>(i32(cam.selection.w))) {
                 color = mix(color,vec3<f32>(1.0,0.85,0.2),0.45);
             }
-            return SurfaceHit(color,travel,normal,1.0,emission);
+            return SurfaceHit(color,travel,normal,f32(span_lod),emission);
         }
         var axis=0u;
         if side.y<side[axis]{axis=1u;}
@@ -244,7 +262,7 @@ fn scene_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,primary:bool)->SurfaceHit{
     if terrain.t>=0.0{return terrain;}
     return nearest;
 }
-// All ray distances use terrain finest units, 4 units per metre.
+// All ray distances use terrain finest units.
 // Secondary queries use the same geometry and never call the lighting routine.
 fn blocked(eye:vec3<f32>,rd:vec3<f32>,reach:f32)->bool{
     if terrain_hit(eye,rd,reach,false,false).t>=0.0{return true;}
@@ -291,7 +309,11 @@ fn shade(h:SurfaceHit,eye:vec3<f32>,rd:vec3<f32>)->vec3<f32>{
     let uv=(2.0*pos.xy-cam.viewport.xy)/cam.viewport.y;
     let rd=normalize(cam.forward.xyz+0.7*(uv.x*cam.right.xyz-uv.y*cam.up.xyz));
     let h=scene_hit(cam.eye.xyz,rd,1e20,true);
-    if h.t>=0.0{return vec4<f32>(shade(h,cam.eye.xyz,rd),1.0);}
-    let sky=mix(vec3<f32>(0.65,0.77,0.87),vec3<f32>(0.18,0.39,0.67),clamp(rd.y,0.0,1.0));
+    let horizon = vec3<f32>(0.62,0.73,0.80);
+    let sky=mix(horizon,vec3<f32>(0.18,0.39,0.67),clamp(rd.y,0.0,1.0));
+    if h.t>=0.0 {
+        let fog = 0.88 * smoothstep(f32(ROOT_EDGE)*4.0, f32(ROOT_EDGE)*54.0, h.t);
+        return vec4<f32>(mix(shade(h,cam.eye.xyz,rd),horizon,fog),1.0);
+    }
     return vec4<f32>(sky,1.0);
 }

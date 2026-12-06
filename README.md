@@ -79,3 +79,13 @@ Press F1, then P once the terrain is ready. The collision capsule is 2 m from so
 Walking uses a 6 m editing reach and prevents placing a block inside the capsule. Collision covers terrain, including edits, while the separate microvoxel exhibits remain pass-through. Walking pauses during the terrain snapshot handoff and stays within the loaded region.
 
 World Foundation II: terrain integration/encoding now runs on a worker while the old GPU snapshot stays visible. Incoming data uploads in batches of at most 4 MiB/64 writes per redraw, then the new node/page buffers publish together. This retains a second GPU arena/page pair and copies the active node prefix on GPU each transition. Editing is temporarily paused during Integrating/Uploading (not Generating); F4 completes an in-flight handoff then stops. Console reports worker phase timings, GPU copy bytes and maximum upload batch CPU time. No visual or LOD changes; performance validation pending.
+
+## Living Forest prototype
+
+Run `cargo run --locked --release --bin viewer` from this branch. Press **F1** for the clearing and **P** to walk. Follow the opening between the pines, or fly out over the canopy. **F12** toggles distance-based terrain sampling. The rendered cells grow to 1, 4, and 8 m beyond approximately 32, 64, and 128 m. Walking and close-up editing use the original terrain. Free-flight edit reach is 24 m while distance LOD is on.
+
+- **Terrain edits** — Carve and place near the clearing, press **Ctrl+S**, then exit and relaunch from the same directory. The viewer also saves terrain edits on normal exit. The versioned journal stores accepted edits in `living-forest.save`. Set `GIGAVOX_SAVE` to use a separate file for experiments.
+- **Suspended log** — Press **U**. The crosshair aims at the wooden support beneath the log and the brush changes to 0.5 m. Left-click to cut away the support. The log falls vertically onto the terrain, including any steps you build below it.
+- **Reservoir** — Press **I**. Left-click the earthen bank at the crosshair with the 0.5 m brush to open an outlet. Water moves down into the catchment. Adding material back across the outlet closes it.
+
+The log keeps its orientation and uses a box for terrain contact. The pool moves fixed-volume 0.5 m cells inside a closed simulation domain. Saves preserve terrain edits, including the opened bank and cut support. The simulations restart against the saved terrain. Distant render sampling uses representative point samples and can change thin silhouettes. The current resident-window memory budget still applies.

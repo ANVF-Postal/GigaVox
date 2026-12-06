@@ -144,3 +144,11 @@ Generator version 4 adds an 8 × 8 m core at 6.25 cm pitch. The 25 cm, 50 cm, an
 ## First-person walking
 
 Added a 2 m tall, 0.7 m wide upright capsule with a 1.7 m eye height, fixed 120 Hz movement, gravity, jumping and 25 cm automatic step-up. Axis sweeps visit authoritative solid octree leaves and use the capsule radius for wall, ceiling and floor contacts. P toggles between walking and free flight. Walking limits edits to 6 m, prevents self-intersecting placements and pauses while the render and terrain snapshots are being handed off. The separate microvoxel exhibits have no player collision. GPU playtesting remains pending.
+
+## Living Forest prototype
+
+Generator version 5 adds an original clearing with deterministic, editable conifers, mossy rocks and ground cover. The terrain shader adds camera-relative distance sampling with an aligned anchor and deadband, plus distance haze. The renderer and shadow rays choose the same terrain tier. Picking, walking and edit replay retain the authoritative terrain. Terrain saves use versioned, bounded journals and replace the previous file after flushing the new file. Startup and streaming share ordered replay.
+
+The clearing includes a suspended log with swept vertical terrain contact and a bounded, conservative occupancy-based pool. Both reuse the existing GPU object raycaster. The viewer has shortcuts to the log support and bank and guards precision editing by shortening flight reach while LOD is enabled. Log motion is vertical and fixed-orientation, and water moves on a 0.5 m simulation lattice.
+
+All 55 automated tests and the optimized viewer check passed. The default 4 × 4 window encodes about 10.4 MiB of terrain node and page payload before GPU reserves. The cloud desktop launched on Mesa llvmpipe and reached the render loop, but X11 shared-memory presentation errors prevented visual validation. GPU visuals and performance still need local playtesting.

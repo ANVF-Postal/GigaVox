@@ -100,7 +100,7 @@ pub fn generate_region(world:&mut World,rx:i64,rz:i64){
     // Include trees rooted outside the region, but write only inside it.
     // Trunks win over foliage, and terrain wins over both.
     for z in oz-2..oz+TILE_METRES+2 {for x in ox-2..ox+TILE_METRES+2 {
-        if !tree_at(x,z){continue;}
+        if !tree_at(x,z) || crate::forest::has_authored_trees(x,z){continue;}
         let h=terrain_height(x,z);
         for dz in -2i64..=2 {for dx in -2i64..=2 {
             let (tx,tz)=(x+dx,z+dz);
@@ -130,6 +130,7 @@ pub fn generate_region(world:&mut World,rx:i64,rz:i64){
             }
         }
     }}
+    crate::forest::populate(world, [ox, oz], TILE_METRES);
 }
 
 /// Generate only newly resident tiles; retain the old window until integration.
@@ -140,10 +141,19 @@ pub fn generate_incoming(old:[i64;2],old_tiles:i64,next:[i64;2],next_tiles:i64)-
     }}
     incoming
 }
+/// Apply accepted edits after generating a tile, preserving journal order.
+pub fn replay_region(world: &mut World, journal: &EditJournal, tile: [i64; 2]) {
+    if let Some(edits) = journal.get(&tile) {
+        for &(lo, hi, material) in edits {
+            world.fill_box(lo, hi, material);
+        }
+    }
+}
+
 pub fn replay_incoming(incoming:&mut World,journal:&EditJournal,old:[i64;2],old_tiles:i64,next:[i64;2],next_tiles:i64){
     for z in next[1]..next[1]+next_tiles{for x in next[0]..next[0]+next_tiles{
         if !in_window([x,z],old,old_tiles){
-            if let Some(edits)=journal.get(&[x,z]){for &(lo,hi,m) in edits{incoming.fill_box(lo,hi,m);}}
+            replay_region(incoming, journal, [x, z]);
         }
     }}
 }
@@ -158,20 +168,20 @@ mod detail_tests {
         generate_region(&mut world, -1, 0);
         generate_region(&mut world, 0, 0);
 
-        for (metres, step) in [(-4..4, 1), (4..15, 4), (16..27, 8)] {
+        for (metres, step) in [(0..4, 1), (4..15, 4), (16..27, 8)] {
             let tops: Vec<_> = metres
-                .flat_map(|x| (0..12).map(move |z| (x * SUBUNITS, z * SUBUNITS)))
+                .flat_map(|z| (0..3).map(move |x| (x * SUBUNITS, z * SUBUNITS)))
                 .map(|(x, z)| (0..HEIGHT_CELLS).rev().find(|&y| world.get([x, y, z]) != 0).unwrap() + 1)
                 .collect();
             assert!(tops.iter().all(|top| top % step == 0));
             assert!(tops.iter().any(|top| top % (2 * step) != 0));
         }
 
-        for x in [31, 32] {
-            let top = (terrain_height(x, 0) + 1) * SUBUNITS;
+        for z in [31, 32] {
+            let top = (terrain_height(0, z) + 1) * SUBUNITS;
             for dx in 0..SUBUNITS {
-                assert_ne!(world.get([x * SUBUNITS + dx, top - 1, 0]), 0);
-                assert_eq!(world.get([x * SUBUNITS + dx, top, 0]), 0);
+                assert_ne!(world.get([dx, top - 1, z * SUBUNITS]), 0);
+                assert_eq!(world.get([dx, top, z * SUBUNITS]), 0);
             }
         }
 

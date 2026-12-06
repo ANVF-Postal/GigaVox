@@ -11,6 +11,9 @@ pub mod micro_demo;
 pub mod micro_tree;
 pub mod artistry;
 pub mod residency;
+pub mod save;
+pub mod forest;
+pub mod forest_sim;
 
 pub const ROOT_LEVEL: u32 = 7;
 pub const EDGE: usize = 1 << ROOT_LEVEL;
