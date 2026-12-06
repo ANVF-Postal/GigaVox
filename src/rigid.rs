@@ -3,7 +3,7 @@ use crate::{
     detachment::Leaf,
     micro_tree::MicroTree,
     objects::{Pose, VoxelObject},
-    volume::{Bounds, DenseVolume, Descriptor, EditVolume, Frame, Pitch, ReadVolume},
+    volume::{Bounds, DenseVolume, Descriptor, EditVolume, Frame, Pitch},
     World, SUBUNITS,
 };
 use glam::{DQuat, DVec3};
@@ -378,6 +378,7 @@ impl Body {
 mod tests {
     use super::*;
     use crate::detachment::disconnected;
+    use crate::volume::ReadVolume;
 
     #[test]
     fn detached_material_and_color_are_independent() {
