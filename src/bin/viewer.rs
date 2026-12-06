@@ -1036,7 +1036,7 @@ async fn run() {
                             }
                             if steps>0 || !previous_solver {
                                 if steps>0 {fluid_ms=begin.elapsed().as_secs_f32()*1000./steps as f32;}
-                                let mesh=fluid.mesh();
+                                let mesh=fluid.mesh(&world);
                                 queue.write_buffer(&object_buffer,(water_offset*4) as u64,bytemuck::cast_slice(mesh.words()));
                             }
                         }else if water_visible {

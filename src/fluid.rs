@@ -1,7 +1,7 @@
 //! Bounded CPU MLS-MPM water with quadratic particle/grid transfers.
 use crate::{micro_tree::MicroTree, World, SUBUNITS};
 use glam::{IVec3, Mat3, Vec3};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub const ORIGIN: Vec3 = Vec3::new(-32., 0., -32.);
 pub const EDGE: usize = 64 * SUBUNITS as usize;
@@ -49,7 +49,8 @@ pub struct Fluid {
     grid: HashMap<IVec3, usize>,
     nodes: Vec<Node>,
     transfers: Vec<(usize, Vec3, f32)>,
-    occupied: HashSet<IVec3>,
+    pool: HashSet<IVec3>,
+    tick: u32,
     sequence: u32,
 }
 
@@ -81,9 +82,56 @@ fn inside(p: Vec3) -> bool {
     let q = p - ORIGIN;
     q.min_element() >= 0. && q.max_element() < EDGE as f32 / SUBUNITS as f32
 }
+const SIDES: [IVec3; 4] = [IVec3::X, IVec3::Z, IVec3::NEG_X, IVec3::NEG_Z];
+
+fn cell(p: Vec3) -> IVec3 {
+    (p * SUBUNITS as f32).floor().as_ivec3()
+}
+
+fn air(world: &World, q: IVec3) -> bool {
+    world.get(q.as_i64vec3().to_array()) == 0
+}
+
+fn in_domain(q: IVec3) -> bool {
+    let local = q - cell(ORIGIN);
+    local.min_element() >= 0 && local.max_element() < EDGE as i32
+}
+
+// Exchange one impacting parcel for exactly eight connected fine cells.
+fn deposit(world: &World, pool: &mut HashSet<IVec3>, start: IVec3) -> bool {
+    let mut queue = VecDeque::from([start]);
+    let mut visited = HashSet::from([start]);
+    let mut vacant = Vec::with_capacity(8);
+    while let Some(q) = queue.pop_front() {
+        if !in_domain(q) || !air(world, q) {
+            continue;
+        }
+        if !pool.contains(&q) {
+            vacant.push(q);
+            if vacant.len() == 8 {
+                pool.extend(vacant);
+                return true;
+            }
+        }
+        for d in [
+            IVec3::NEG_Y,
+            SIDES[0],
+            SIDES[1],
+            SIDES[2],
+            SIDES[3],
+            IVec3::Y,
+        ] {
+            if visited.insert(q + d) {
+                queue.push_back(q + d);
+            }
+        }
+    }
+    false
+}
+
 impl Fluid {
     pub fn count(&self) -> usize {
-        self.particles.len()
+        self.particles.len() + self.pool.len().div_ceil(8)
     }
     pub fn emit(&mut self, world: &World, origin: Vec3, velocity: Vec3, count: usize) {
         for _ in 0..count.min(LIMIT - self.count()) {
@@ -176,54 +224,106 @@ impl Fluid {
                 }
             }
         }
-        // Enforce rest volume locally at contacts. Coincident parcels on a flat
-        // floor have the same pressure gradient and otherwise stay coincident.
-        let spacing = DX * 0.5;
-        self.occupied.clear();
-        for p in &mut self.particles {
-            let cell = (p.x / spacing).floor().as_ivec3();
-            if self.occupied.insert(cell) {
+        self.particles.retain(|p| {
+            if !inside(p.x) || blocked(world, p.x) {
+                return false;
+            }
+            let q = cell(p.x);
+            let below = q - IVec3::Y;
+            let supported =
+                !air(world, below) || self.pool.contains(&below) || self.pool.contains(&q);
+            !(supported && p.v.y <= 0.1 && deposit(world, &mut self.pool, q))
+        });
+        self.tick = self.tick.wrapping_add(1);
+        if self.tick % 4 == 0 {
+            self.settle(world);
+        }
+    }
+
+    fn settle(&mut self, world: &World) {
+        // Bottom first lets an entire column follow its base through a cut.
+        let mut cells: Vec<_> = self.pool.iter().copied().collect();
+        cells.sort_unstable_by_key(|q| (q.y, q.z, q.x));
+        for q in cells {
+            if !air(world, q) {
+                self.pool.remove(&q);
                 continue;
             }
-            let sides = [IVec3::X, IVec3::Z, IVec3::NEG_X, IVec3::NEG_Z];
-            let rotation = (cell.x ^ cell.z ^ self.sequence as i32) as usize;
-            let directions = std::iter::once(IVec3::NEG_Y)
-                .chain((0..4).map(|i| sides[(i + (rotation % 4)) % 4]))
-                .chain(std::iter::once(IVec3::Y));
-            for offset in directions {
-                let dest = cell + offset;
-                let shift = offset.as_vec3() * spacing;
-                if !self.occupied.contains(&dest)
-                    && inside(p.x + shift)
-                    && !blocked(world, p.x + shift * 0.5)
-                    && !blocked(world, p.x + shift)
-                {
-                    self.occupied.insert(dest);
-                    p.x += shift;
-                    break;
+            let below = q - IVec3::Y;
+            let vacant = |cell| !self.pool.contains(&cell) && air(world, cell);
+            let dest = if vacant(below) {
+                Some(below)
+            } else {
+                // A single-cell film can run over a lip without a second
+                // layer of water providing lateral pressure.
+                SIDES
+                    .iter()
+                    .map(|&d| q + d)
+                    .find(|&edge| vacant(edge) && vacant(edge - IVec3::Y))
+                    .map(|edge| edge - IVec3::Y)
+            };
+            if let Some(dest) = dest {
+                self.pool.remove(&q);
+                if in_domain(dest) {
+                    self.pool.insert(dest);
                 }
             }
         }
-        self.particles
-            .retain(|p| inside(p.x) && !blocked(world, p.x));
+
+        // Water connected at one elevation transmits pressure sideways. Match
+        // exposed edges with fluid one layer above anywhere on that sheet.
+        let mut remaining = self.pool.clone();
+        let mut seeds: Vec<_> = remaining.iter().copied().collect();
+        seeds.sort_unstable_by_key(|q| (q.y, q.z, q.x));
+        for seed in seeds {
+            if !remaining.remove(&seed) {
+                continue;
+            }
+            let mut stack = vec![seed];
+            let mut donors = Vec::new();
+            let mut outlets = HashSet::new();
+            while let Some(q) = stack.pop() {
+                let above = q + IVec3::Y;
+                if self.pool.contains(&above) {
+                    donors.push(above);
+                }
+                for side in SIDES {
+                    let next = q + side;
+                    if remaining.remove(&next) {
+                        stack.push(next);
+                    } else if !self.pool.contains(&next) && air(world, next) {
+                        outlets.insert(next);
+                    }
+                }
+            }
+            let mut outlets: Vec<_> = outlets.into_iter().collect();
+            outlets.sort_unstable_by_key(|q| (q.z, q.x));
+            for (source, dest) in donors.into_iter().zip(outlets) {
+                self.pool.remove(&source);
+                remaining.remove(&source);
+                if in_domain(dest) {
+                    self.pool.insert(dest);
+                }
+            }
+        }
     }
-    pub fn mesh(&self) -> MicroTree {
+
+    pub fn mesh(&self, world: &World) -> MicroTree {
+        // Airborne samples and settled volume share the terrain lattice.
+        let points = self
+            .pool
+            .iter()
+            .copied()
+            .chain(self.particles.iter().map(|p| cell(p.x)));
         MicroTree::from_points(
             EDGE,
-            self.particles.iter().flat_map(|p| {
-                // Each particle carries the volume of eight terrain voxels.
-                let base = ((p.x - ORIGIN) * SUBUNITS as f32 - Vec3::splat(0.5))
-                    .floor()
-                    .as_ivec3();
-                (0..8).map(move |i| {
-                    let q = base + IVec3::new(i & 1, (i >> 1) & 1, i >> 2);
-                    (q.as_uvec3().to_array(), 0xffbd913d)
-                })
-            }),
+            points
+                .filter(|&q| air(world, q))
+                .map(|q| ((q - cell(ORIGIN)).as_uvec3().to_array(), 0xffbd913d)),
         )
     }
     pub fn litres(&self) -> f32 {
-        self.count() as f32 * REST_VOLUME * 1000.
+        (self.particles.len() * 8 + self.pool.len()) as f32 * REST_VOLUME * 125.
     }
 }
 
@@ -253,7 +353,7 @@ mod tests {
             fluid.step(&world);
             steps.push(start.elapsed());
             let start = Instant::now();
-            std::hint::black_box(fluid.mesh());
+            std::hint::black_box(fluid.mesh(&world));
             meshes.push(start.elapsed());
         }
         assert_eq!(fluid.count(), LIMIT);
@@ -279,8 +379,7 @@ mod tests {
             }
         }
         let mut fluid = Fluid::default();
-        let mut heights = Vec::new();
-        for _ in 0..2 {
+        for layers in [4, 8] {
             for _ in 0..64 {
                 fluid.emit(&world, Vec3::new(0., 2., 0.), -Vec3::Y, 2);
                 fluid.step(&world);
@@ -288,22 +387,28 @@ mod tests {
             for _ in 0..120 {
                 fluid.step(&world);
             }
-            let mut ys: Vec<_> = fluid.particles.iter().map(|p| p.x.y).collect();
-            ys.sort_by(f32::total_cmp);
-            heights.push(ys[ys.len() * 9 / 10]);
+            assert!(fluid.particles.is_empty());
+            let mesh = fluid.mesh(&world);
+            for x in -8..8 {
+                for z in -8..8 {
+                    for y in 15..=16 + layers {
+                        let q = IVec3::new(x, y, z);
+                        assert_eq!(
+                            mesh.sample((q - cell(ORIGIN)).as_i64vec3().to_array(), 1)
+                                .is_some_and(|(color, _)| color != 0),
+                            (16..16 + layers).contains(&y),
+                            "water occupancy at {q}"
+                        );
+                    }
+                }
+            }
+            let settled = fluid.pool.clone();
+            for _ in 0..12 {
+                fluid.step(&world);
+            }
+            assert_eq!(settled, fluid.pool);
         }
-        eprintln!(
-            "Basin surface above floor after 250 L and 500 L: {:.3} m and {:.3} m",
-            heights[0] - 1.,
-            heights[1] - 1.
-        );
-        assert_eq!(fluid.count(), 256);
-        assert!((1.15..1.35).contains(&heights[0]));
-        assert!((1.38..1.62).contains(&heights[1]));
-        assert!(
-            heights[1] > heights[0] + 0.06,
-            "surface heights {heights:?}"
-        );
+        assert_eq!(fluid.litres(), 500.);
     }
 
     #[test]
@@ -316,13 +421,35 @@ mod tests {
             fluid.step(&world);
         }
         assert_eq!(fluid.count(), 40);
-        assert!(fluid.particles.iter().all(|p| p.x.y >= 2.));
+        assert!(fluid.particles.is_empty());
+        assert!(fluid.pool.iter().all(|p| p.y >= 32));
         world.fill_box([-16, 30, -16], [16, 32, 16], 0);
         for _ in 0..40 {
             fluid.step(&world);
         }
         assert_eq!(fluid.count(), 40);
-        assert!(fluid.particles.iter().any(|p| p.x.y < 1.9));
+        assert!(fluid.pool.iter().any(|q| q.y < 30));
+    }
+
+    #[test]
+    fn airborne_render_uses_one_cell_and_masks_a_newly_placed_solid() {
+        let mut world = World::default();
+        let mut fluid = Fluid::default();
+        fluid.emit(&world, Vec3::new(-0.1, 3., 0.), Vec3::X, 1);
+        let q = cell(fluid.particles[0].x);
+        let mesh = fluid.mesh(&world);
+        for x in -1..=1 {
+            for y in -1..=1 {
+                for z in -1..=1 {
+                    let offset = IVec3::new(x, y, z);
+                    let local = (q + offset - cell(ORIGIN)).as_i64vec3().to_array();
+                    assert_eq!(mesh.sample(local, 1).unwrap().0 != 0, offset == IVec3::ZERO);
+                }
+            }
+        }
+        world.set(q.as_i64vec3().to_array(), 3);
+        let local = (q - cell(ORIGIN)).as_i64vec3().to_array();
+        assert_eq!(fluid.mesh(&world).sample(local, 1).unwrap().0, 0);
     }
 
     #[test]
@@ -344,13 +471,13 @@ mod tests {
         }
         assert!(fluid.particles.iter().any(|p| p.x.x > 0.1));
         assert_eq!(fluid.litres(), 2. * volume);
-        let mesh = fluid.mesh();
+        let mesh = fluid.mesh(&world);
         for p in &fluid.particles {
             let cell = ((p.x - ORIGIN) * SUBUNITS as f32)
                 .floor()
                 .as_i64vec3()
                 .to_array();
-            assert!(mesh.sample(cell, 1).is_some());
+            assert!(mesh.sample(cell, 1).is_some_and(|(color, _)| color != 0));
         }
     }
 }

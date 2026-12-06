@@ -190,3 +190,9 @@ Added a bottom-right egui panel for pointer-directed editing, material selection
 Water now renders on the 6.25 cm terrain grid throughout the 64 m simulation cube. Each particle covers eight fine cells before overlap. Pressure uses current deposited mass as well as particle compression so repeated pours can build depth. The particle/grid transfers reuse node indices, weights and offsets during each step. To reproduce the basin check, run `cargo test --release repeated_pours -- --nocapture`. The test adds two 250 L pours to a one-square-metre basin and checks that the upper particle layer rises after settling.
 
 A local rest-volume correction separates overlapping parcels that share a floor contact. The basin reached 0.279 m and 0.458 m at the 90th percentile of particle heights after the two pours. On the cloud CPU the full-budget release benchmark measured median physics and mesh times of 4.69 ms and 1.49 ms over 120 steps. Reproduce with `cargo test --release --lib full_budget_timing -- --ignored --nocapture`. This measures one compact 4,096-particle scene and excludes GPU work.
+
+### Terrain-aligned pooling
+
+Airborne MLS-MPM spray renders as individual 6.25 cm terrain cells. At downward contact with terrain or pooled water, a parcel transfers its eight cells of volume into connected empty space. Supported water levels across connected horizontal layers and falls through open outlets. The mesh samples the current terrain to exclude solids, including terrain placed between simulation updates. Pooling is a discrete approximation. Placing solid terrain directly into a pool displaces the occupied cells by removing them.
+
+Run `cargo test --release repeated_pours` to check the rendered basin. After each 250 L pour the test samples every column, including the solid floor and air above the surface, and checks that the settled cells stay stationary. In the viewer, disable the spring, clear water, spray into a hollow, and chisel a low outlet.
