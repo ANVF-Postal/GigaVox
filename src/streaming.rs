@@ -71,6 +71,7 @@ impl UploadCursor{
 }
 #[cfg(test)]
 mod tests{
+    use gigavox::residency::TILE_CELLS;
     use super::*;
     #[test]fn upload_budget_and_exact_coverage(){
         let mut c=UploadCursor::new(vec![2..11,20..31,50..53]);
@@ -81,26 +82,26 @@ mod tests{
         assert!(c.done());assert!(c.take(100,1).is_empty());
     }
     #[test]fn integration_preserves_overlap_and_replays_incoming(){
-        let mut world=World::default();world.set([7,9,11],4);world.set([-511,5,0],3);
+        let mut world=World::default();world.set([7,9,11],4);world.set([-TILE_CELLS+1,5,0],3);
         let pool=Pool::from_window(&world,[-1,-1],4);
-        let mut incoming=World::default();incoming.set([1537,5,0],2);
+        let mut incoming=World::default();incoming.set([3*TILE_CELLS+1,5,0],2);
         let mut journal=EditJournal::new();
-        gigavox::residency::record_edit(&mut journal,[1537,5,0],[1538,6,1],3);
+        gigavox::residency::record_edit(&mut journal,[3*TILE_CELLS+1,5,0],[3*TILE_CELLS+2,6,1],3);
         let i=integrate(world,pool,incoming,journal,[-1,-1],4,[0,-1],4,1024);
         let p=i.result.unwrap();
         assert_eq!(p.retained,1);assert_eq!(p.departing,1);
-        assert_eq!(i.world.get([7,9,11]),4);assert_eq!(i.world.get([-511,5,0]),0);
-        assert_eq!(i.world.get([1537,5,0]),3);
+        assert_eq!(i.world.get([7,9,11]),4);assert_eq!(i.world.get([-TILE_CELLS+1,5,0]),0);
+        assert_eq!(i.world.get([3*TILE_CELLS+1,5,0]),3);
         assert_eq!(p.nodes,i.world.node_count());
         assert_eq!(i.pool.active(),2);
     }
     #[test]fn staged_upload_reconstructs_complete_cache_without_changing_old_snapshot(){
         let mut world=World::default();
-        world.set([-511,5,0],3);world.set([7,9,11],4);
+        world.set([-TILE_CELLS+1,5,0],3);world.set([7,9,11],4);
         let pool=Pool::from_window(&world,[-1,-1],4);
         let old_nodes=pool.cells.clone();let old_pages=pool.pages.clone();
         let mut incoming=World::default();
-        incoming.set([1537,5,0],2);incoming.set([1569,8,2],3);
+        incoming.set([3*TILE_CELLS+1,5,0],2);incoming.set([3*TILE_CELLS+gigavox::EDGE as i64+1,8,2],3);
         let i=integrate(world,pool,incoming,EditJournal::new(),[-1,-1],4,[0,-1],4,2048);
         let prepared=i.result.unwrap();
         let mut staging=old_nodes.clone();staging.resize(i.pool.cells.len(),0);
@@ -119,9 +120,9 @@ mod tests{
         let mut world=World::default();world.set([7,9,11],4);
         let pool=Pool::from_window(&world,[-1,-1],4);
         let before=pool.cells.clone();
-        let mut incoming=World::default();incoming.set([1537,5,0],2);
+        let mut incoming=World::default();incoming.set([3*TILE_CELLS+1,5,0],2);
         let i=integrate(world,pool,incoming,EditJournal::new(),[-1,-1],4,[0,-1],4,1);
         assert!(i.result.is_none());assert_eq!(i.pool.cells,before);
-        assert_eq!(i.world.get([7,9,11]),4);assert_eq!(i.world.get([1537,5,0]),0);
+        assert_eq!(i.world.get([7,9,11]),4);assert_eq!(i.world.get([3*TILE_CELLS+1,5,0]),0);
     }
 }

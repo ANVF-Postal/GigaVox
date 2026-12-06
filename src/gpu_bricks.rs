@@ -176,11 +176,12 @@ impl Pool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gigavox::{EDGE, ROOT_LEVEL, residency::TILE_CELLS};
     fn indices(b:[i64;3])->Option<(usize,usize)>{indices_at(b,[-1,-1],4)}
     fn sample(p:&Pool,xyz:[usize;3])->u32 {
         let [x,y,z]=xyz;
-        let mut v=p.pages[indices([(x/32) as i64,(y/32) as i64,(z/32) as i64]).unwrap().0];
-        for bit in (0..5).rev(){
+        let mut v=p.pages[indices([(x/EDGE) as i64,(y/EDGE) as i64,(z/EDGE) as i64]).unwrap().0];
+        for bit in (0..ROOT_LEVEL).rev(){
             if v==0 || v&0x8000_0000!=0 {break;}
             let i=((x>>bit)&1)|(((y>>bit)&1)<<1)|(((z>>bit)&1)<<2);
             v=p.cells[v as usize-1+i];
@@ -189,11 +190,11 @@ mod tests {
     }
     #[test] fn remap_preserves_overlap_and_reuses_departing_groups(){
         let mut w=World::default();
-        w.set([-511,5,0],3);w.set([7,9,11],4);
+        w.set([-TILE_CELLS+1,5,0],3);w.set([7,9,11],4);
         let mut p=Pool::from_window(&w,[-1,-1],4);
         let entry=p.pages[indices_at([0,0,0],[-1,-1],4).unwrap().0];
         let high=p.cells.len();
-        let mut incoming=World::default();incoming.set([1537,5,0],2);
+        let mut incoming=World::default();incoming.set([3*TILE_CELLS+1,5,0],2);
         let plan=p.plan_window(&w,&incoming,[0,-1],4).unwrap();
         assert_eq!(plan.retained,1);assert_eq!(plan.departing,1);
         assert_eq!(plan.required_words,high);
@@ -203,22 +204,22 @@ mod tests {
         let changed=p.commit_window(plan,&incoming,high).unwrap();
         assert_eq!(p.cells.len(),high);
         assert_eq!(p.pages[indices_at([0,0,0],[0,-1],4).unwrap().0],entry);
-        assert_eq!(changed.iter().map(|r|r.len()).sum::<usize>(),40);
+        assert_eq!(changed.iter().map(|r|r.len()).sum::<usize>(),8 * ROOT_LEVEL as usize);
         w.retain_window([0,-1],[4,3]);w.merge_region(incoming);
-        assert_eq!(w.get([-511,5,0]),0);assert_eq!(w.get([7,9,11]),4);assert_eq!(w.get([1537,5,0]),2);
+        assert_eq!(w.get([-TILE_CELLS+1,5,0]),0);assert_eq!(w.get([7,9,11]),4);assert_eq!(w.get([3*TILE_CELLS+1,5,0]),2);
         let reference=Pool::from_window(&w,[0,-1],4);
         assert_eq!(p.active(),reference.active());assert_eq!(p.uniform(),reference.uniform());
         let read=|pool:&Pool,xyz:[i64;3]|{
-            let b=xyz.map(|v|v.div_euclid(32));
+            let b=xyz.map(|v|v.div_euclid(EDGE as i64));
             let mut v=pool.pages[indices_at(b,[0,-1],4).unwrap().0];
-            for bit in (0..5).rev(){
+            for bit in (0..ROOT_LEVEL).rev(){
                 if v==0||v&0x8000_0000!=0{break;}
                 let i=((xyz[0]>>bit)&1)|(((xyz[1]>>bit)&1)<<1)|(((xyz[2]>>bit)&1)<<2);
                 v=pool.cells[v as usize-1+i as usize];
             }
             v&0xffff
         };
-        for x in [0,7,8,1536,1537,1538]{for y in 0..12{for z in 0..12{
+        for x in [0,7,8,3*TILE_CELLS,3*TILE_CELLS+1,3*TILE_CELLS+2]{for y in 0..12{for z in 0..12{
             assert_eq!(read(&p,[x,y,z]),read(&reference,[x,y,z]));
         }}}
     }
@@ -235,15 +236,15 @@ mod tests {
     }
     #[test] fn signed_region_pages(){
         let mut w=World::default();
-        w.set_cell([-512,0,-512],5,3);
-        w.set_cell([0,0,0],5,4);
-        w.set_cell([1504,0,1504],5,2);
+        w.set_cell([-TILE_CELLS,0,-TILE_CELLS],ROOT_LEVEL,3);
+        w.set_cell([0,0,0],ROOT_LEVEL,4);
+        w.set_cell([3*TILE_CELLS-EDGE as i64,0,3*TILE_CELLS-EDGE as i64],ROOT_LEVEL,2);
         let mut p=Pool::from_world(&w);
         let (a,c)=indices([-16,0,-16]).unwrap();
         assert_eq!(p.pages[a],0x80000003);
         assert_eq!(p.pages[c],1);
         assert_eq!(p.active(),3);
-        w.set_cell([-512,0,-512],5,0);
+        w.set_cell([-TILE_CELLS,0,-TILE_CELLS],ROOT_LEVEL,0);
         p.update_roots(&w,&[[-16,0,-16]],1024).unwrap();
         assert_eq!(p.pages[a],0);assert_eq!(p.pages[c],0);
         assert!(indices([-17,0,0]).is_none());
@@ -251,46 +252,46 @@ mod tests {
     }
     #[test] fn incremental_reuse_and_rejection(){
         let mut w=World::default();
-        w.set_cell([0;3],5,3);
-        w.set_cell([32,0,0],5,4);
+        w.set_cell([0;3],ROOT_LEVEL,3);
+        w.set_cell([EDGE as i64,0,0],ROOT_LEVEL,4);
         let mut p=Pool::from_world(&w);
         let other=p.pages[indices([1,0,0]).unwrap().0];
         w.set([7,9,11],0);
         assert!(p.update_root(&w,[0;3],1).is_none());
         assert_eq!(sample(&p,[7,9,11]),3);
         let u=p.update_root(&w,[0;3],1024).unwrap();
-        assert_eq!(u.ranges.iter().map(|r|r.len()).sum::<usize>(),40);
+        assert_eq!(u.ranges.iter().map(|r|r.len()).sum::<usize>(),8 * ROOT_LEVEL as usize);
         assert_eq!(sample(&p,[7,9,11]),0);
         assert_eq!(p.pages[indices([1,0,0]).unwrap().0],other);
         let high=p.cells.len();
         w.set([7,9,11],3);
         p.update_root(&w,[0;3],1024).unwrap();
         assert_eq!(p.uniform(),2);
-        w.set([39,9,11],0);
+        w.set([EDGE as i64+7,9,11],0);
         p.update_root(&w,[1,0,0],1024).unwrap();
         assert_eq!(p.cells.len(),high);
-        assert_eq!(sample(&p,[39,9,11]),0);
+        assert_eq!(sample(&p,[EDGE+7,9,11]),0);
         assert_eq!(sample(&p,[7,9,11]),3);
     }
     #[test] fn multi_root_box_atomic_capacity(){
         let mut w=World::default();let mut p=Pool::from_world(&w);
-        let roots=w.fill_box([16,16,16],[48,48,48],3);
+        let roots=w.fill_box([112,112,112],[144,144,144],3);
         assert_eq!(roots.len(),8);
         assert!(p.update_roots(&w,&roots,1).is_none());
         assert_eq!(p.active(),0);
         assert!(p.pages.iter().all(|&v|v==0));
         p.update_roots(&w,&roots,1024).unwrap();
         assert_eq!(p.active(),8);
-        for z in 15..49 {for y in 15..49 {for x in 15..49 {
+        for z in 111..145 {for y in 111..145 {for x in 111..145 {
             assert_eq!(sample(&p,[x,y,z]),u32::from(w.get([x as i64,y as i64,z as i64])));
         }}}
-        w.fill_box([16,16,16],[48,48,48],0);
+        w.fill_box([112,112,112],[144,144,144],0);
         p.update_roots(&w,&roots,1024).unwrap();
         assert_eq!(p.active(),0);
     }
     #[test] fn micro_edit_matches_gpu_tree(){
         let mut w=World::default();
-        w.set_cell([0;3],5,3);
+        w.set_cell([0;3],ROOT_LEVEL,3);
         w.set_cell([7,9,11],0,0);
         w.set_cell([8,8,8],1,4);
         let p=Pool::from_world(&w);

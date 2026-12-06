@@ -1,15 +1,19 @@
 //! Tile residency and deterministic generation; coordinates are signed.
 use std::collections::HashMap;
 use crate::{Material, World, SUBUNITS};
+pub const TILE_METRES: i64 = 128;
+pub const TILE_CELLS: i64 = TILE_METRES * SUBUNITS;
+pub const HEIGHT_CELLS: i64 = 256 * SUBUNITS;
+
 pub type EditJournal=HashMap<[i64;2],Vec<([i64;3],[i64;3],u16)>>;
 pub fn in_window(tile:[i64;2],min:[i64;2],tiles:i64)->bool{
     (0..2).all(|a|tile[a]>=min[a]&&tile[a]<min[a]+tiles)
 }
 pub fn record_edit(journal:&mut EditJournal,lo:[i64;3],hi:[i64;3],m:u16){
-    for z in lo[2].div_euclid(512)..=(hi[2]-1).div_euclid(512){
-        for x in lo[0].div_euclid(512)..=(hi[0]-1).div_euclid(512){
-            let a=[lo[0].max(x*512),lo[1],lo[2].max(z*512)];
-            let b=[hi[0].min((x+1)*512),hi[1],hi[2].min((z+1)*512)];
+    for z in lo[2].div_euclid(TILE_CELLS)..=(hi[2]-1).div_euclid(TILE_CELLS){
+        for x in lo[0].div_euclid(TILE_CELLS)..=(hi[0]-1).div_euclid(TILE_CELLS){
+            let a=[lo[0].max(x*TILE_CELLS),lo[1],lo[2].max(z*TILE_CELLS)];
+            let b=[hi[0].min((x+1)*TILE_CELLS),hi[1],hi[2].min((z+1)*TILE_CELLS)];
             journal.entry([x,z]).or_default().push((a,b,m));
         }
     }
@@ -24,10 +28,12 @@ const FINE_RADIUS: i64 = 16;
 
 fn surface_step(x: i64, z: i64) -> i64 {
     let inside = |radius: i64| (-radius..radius).contains(&x) && (-radius..radius).contains(&z);
-    if inside(FINE_RADIUS) {
+    if inside(4) {
         1
+    } else if inside(FINE_RADIUS) {
+        SUBUNITS / 4
     } else if inside(DETAIL_RADIUS) {
-        2
+        SUBUNITS / 2
     } else {
         SUBUNITS
     }
@@ -79,12 +85,12 @@ fn refine_surface(world: &mut World, x: i64, z: i64, h: i64, step: i64) {
 }
 
 pub fn generate_region(world:&mut World,rx:i64,rz:i64){
-    let (ox,oz)=(rx*128,rz*128);
-    for z in oz..oz+128 {for x in ox..ox+128 {
+    let (ox,oz)=(rx*TILE_METRES,rz*TILE_METRES);
+    for z in oz..oz+TILE_METRES {for x in ox..ox+TILE_METRES {
         let h=terrain_height(x,z);
         for y in 0..=h {
             let m=if y==h && h<65 {1}else if y>=h-3 && h<65 {2}else{3};
-            world.set_cell([x*4,y*4,z*4],2,m);
+            world.set_cell([x*SUBUNITS,y*SUBUNITS,z*SUBUNITS],SUBUNITS.trailing_zeros(),m);
         }
         let step = surface_step(x, z);
         if step < SUBUNITS {
@@ -93,19 +99,19 @@ pub fn generate_region(world:&mut World,rx:i64,rz:i64){
     }}
     // Include trees rooted outside the region, but write only inside it.
     // Trunks win over foliage, and terrain wins over both.
-    for z in oz-2..oz+130 {for x in ox-2..ox+130 {
+    for z in oz-2..oz+TILE_METRES+2 {for x in ox-2..ox+TILE_METRES+2 {
         if !tree_at(x,z){continue;}
         let h=terrain_height(x,z);
         for dz in -2i64..=2 {for dx in -2i64..=2 {
             let (tx,tz)=(x+dx,z+dz);
-            if !(ox..ox+128).contains(&tx)||!(oz..oz+128).contains(&tz){continue;}
+            if !(ox..ox+TILE_METRES).contains(&tx)||!(oz..oz+TILE_METRES).contains(&tz){continue;}
             for dy in 5i64..=9 {
                 if dx.abs()+dz.abs()+(dy-7).abs()>4 || h+dy<=terrain_height(tx,tz){continue;}
-                let p=[tx*4,(h+dy)*4,tz*4];
-                if world.get(p)==0 {world.set_cell(p,2,1);}
+                let p=[tx*SUBUNITS,(h+dy)*SUBUNITS,tz*SUBUNITS];
+                if world.get(p)==0 {world.set_cell(p,SUBUNITS.trailing_zeros(),1);}
             }
         }}
-        if (ox..ox+128).contains(&x)&&(oz..oz+128).contains(&z){
+        if (ox..ox+TILE_METRES).contains(&x)&&(oz..oz+TILE_METRES).contains(&z){
             let step = surface_step(x, z);
             if step < SUBUNITS {
                 let trunk_base = (h + 1) * SUBUNITS;
@@ -120,7 +126,7 @@ pub fn generate_region(world:&mut World,rx:i64,rz:i64){
                     }
                 }
             } else {
-                for y in h+1..=h+7 {world.set_cell([x*4,y*4,z*4],2,4);}
+                for y in h+1..=h+7 {world.set_cell([x*SUBUNITS,y*SUBUNITS,z*SUBUNITS],SUBUNITS.trailing_zeros(),4);}
             }
         }
     }}
@@ -152,10 +158,10 @@ mod detail_tests {
         generate_region(&mut world, -1, 0);
         generate_region(&mut world, 0, 0);
 
-        for (metres, step) in [(-15..15, 1), (16..27, 2)] {
+        for (metres, step) in [(-4..4, 1), (4..15, 4), (16..27, 8)] {
             let tops: Vec<_> = metres
                 .flat_map(|x| (0..12).map(move |z| (x * SUBUNITS, z * SUBUNITS)))
-                .map(|(x, z)| (0..400).rev().find(|&y| world.get([x, y, z]) != 0).unwrap() + 1)
+                .map(|(x, z)| (0..HEIGHT_CELLS).rev().find(|&y| world.get([x, y, z]) != 0).unwrap() + 1)
                 .collect();
             assert!(tops.iter().all(|top| top % step == 0));
             assert!(tops.iter().any(|top| top % (2 * step) != 0));

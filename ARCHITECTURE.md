@@ -32,7 +32,7 @@ Arrows represent ownership or data flow, not necessarily direct crate dependenci
 
 ## Coordinate model
 - SI metres, Y-up, right-handed; static terrain uses signed i64 finest-grid positions. Half-open integer bounds, Euclidean division for negative positions, checked arithmetic at API boundaries.
-- Current terrain pitch: 1/4 m; 32^3 finest cells per root, 8 m physical edge. Current horizontal tile edge: 128 m, resident 4x4 tiles. These are prototype settings, not public format guarantees.
+- Current terrain pitch: 1/16 m; 128^3 addressable finest cells per sparse root, 8 m physical edge. Uniform octree leaves cover larger aligned cells. Current horizontal tile edge: 128 m, resident 4x4 tiles. These are prototype settings, not public format guarantees.
 - Local asset volume descriptors have an explicit physical pitch; proposed initial microvoxel pitches 1/16, 1/32 and 1/64 m. Do not silently change existing world coordinates.
 - Objects have local geometry, stable identity, pose and bounds, with independent translation/rotation. World transforms and camera-relative calculations must retain precision at large distances. The current viewer uses bounded f32 camera coordinates; origin rebasing remains planned.
 - Render LOD, physical simulation resolution, storage pitch and editor snap interval are distinct.

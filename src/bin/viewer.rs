@@ -26,6 +26,16 @@ const LIGHT_OFFSET:usize=6+MAX_OBJECTS*4;
 const CAMERA_VECTORS:usize=LIGHT_OFFSET+4;
 const CAMERA_BYTES:u64=(CAMERA_VECTORS*16) as u64;
 
+fn terrain_shader() -> String {
+    format!(
+        "const ROOT_EDGE: i32 = {};\nconst ROOT_LEVEL: u32 = {}u;\n{}",
+        gigavox::EDGE, gigavox::ROOT_LEVEL, include_str!("../first_light.wgsl")
+    )
+}
+
+const TERRAIN_SCALE: f32 = gigavox::SUBUNITS as f32;
+const PICK_REACH: f32 = 512.0 * TERRAIN_SCALE;
+
 fn main() {
     pollster::block_on(run());
 }
@@ -110,7 +120,7 @@ async fn run() {
     println!("Micro Matter arena: {} bytes; F7 visit, F10 select next, F8 rotate selected, F9 toggle all",object_data.len()*4);
     drop(object_data);
     let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:CAMERA_BYTES,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {label:Some("Voxel DDA"),source:wgpu::ShaderSource::Wgsl(include_str!("../first_light.wgsl").into())});
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {label:Some("Voxel DDA"),source:wgpu::ShaderSource::Wgsl(terrain_shader().into())});
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label:Some("Raycast"),layout:None,
         vertex:wgpu::VertexState {module:&shader,entry_point:"vs",buffers:&[]},
@@ -156,7 +166,7 @@ async fn run() {
     let mut vsync=true;
     let mut reference=false;
     let mut streaming=true;
-    let mut brush=2u32;
+    let mut brush=gigavox::SUBUNITS.trailing_zeros();
     let mut snap=0u32;
     let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
@@ -193,7 +203,7 @@ async fn run() {
                                     free = true;
                                     keys.clear();
                                     captured = capture(&window);
-                                    eye = Vec3::new(-8.0, terrain_height(-8, -8) as f32 + 4.0, -8.0);
+                                    eye = Vec3::new(-3.0, terrain_height(-3, -3) as f32 + 2.5, -3.0);
                                     yaw = std::f32::consts::FRAC_PI_4;
                                     pitch = -0.3;
                                     speed = 3.0;
@@ -223,7 +233,7 @@ async fn run() {
                                 KeyCode::F4 => {streaming=!streaming;println!("Streaming: {streaming}; an integration already started will finish");},
                                 KeyCode::F3 => { reference=!reference; println!("Traversal: {}",if reference {"per-cell reference"} else {"hierarchical"}); },
                                 KeyCode::KeyZ => brush=brush.saturating_sub(1),
-                                KeyCode::KeyX => brush=(brush+1).min(5),
+                                KeyCode::KeyX => brush=(brush+1).min(gigavox::ROOT_LEVEL),
                                 KeyCode::KeyG => aligned=!aligned,
                                 KeyCode::KeyC => snap=snap.saturating_sub(1),
                                 KeyCode::KeyV => snap=(snap+1).min(5),
@@ -260,7 +270,7 @@ async fn run() {
                             println!("Object {}: microvoxel removed at {:?}; {edit_bytes} B uploaded (sample and hierarchy summaries)",exhibits[i].id(),h.cell);
                         }
                     }
-                    else if let Some(hit)=picking::pick_window(&world,eye*4.0,direction(yaw,pitch),2048.0,window_min,tiles) {
+                    else if let Some(hit)=picking::pick_window(&world,eye*TERRAIN_SCALE,direction(yaw,pitch),PICK_REACH,window_min,tiles) {
                         let edge=1i64<<brush;
                         let placing=button==MouseButton::Right;
                         if placing || button==MouseButton::Left {
@@ -276,8 +286,8 @@ async fn run() {
                                     let q=[origin[0]+x,origin[1]+y,origin[2]+z];
                                     old.push((q,world.get(q)));
                                 }}}
-                                let lo_root=origin.map(|v|v.div_euclid(32));
-                                let hi_root=hi.map(|v|(v-1).div_euclid(32));
+                                let lo_root=origin.map(|v|v.div_euclid(gigavox::EDGE as i64));
+                                let hi_root=hi.map(|v|(v-1).div_euclid(gigavox::EDGE as i64));
                                 let mut previous_nodes=0;
                                 for z in lo_root[2]..=hi_root[2]{for y in lo_root[1]..=hi_root[1]{for x in lo_root[0]..=hi_root[0]{previous_nodes+=world.root_node_count([x,y,z]);}}}
                                 let change=changes.prepare(changes.current(),Fill{bounds:Bounds::new(origin,hi).expect("valid brush"),material:m}).expect("edit revision available");
@@ -345,7 +355,7 @@ async fn run() {
                                             queue.write_buffer(&pages,(index*4) as u64,bytemuck::bytes_of(&pool.pages[index]));
                                         }
                                     }
-                                    println!("Edit revision {}: {} roots, origin {origin:?}, brush {:.2} m, material {m}, {edit_bytes} B uploaded",change.after.value(),roots.len(),edge as f32/4.0);
+                                    println!("Edit revision {}: {} roots, origin {origin:?}, brush {:.4} m, material {m}, {edit_bytes} B uploaded",change.after.value(),roots.len(),edge as f32/TERRAIN_SCALE);
                                 } else {
                                     for (q,v) in old {world.set(q,v);}
                                     eprintln!("Adaptive arena device limit or allocation failure; edit rejected");
@@ -513,26 +523,26 @@ async fn run() {
                     let handoff=integrating.is_some()||uploading.is_some();
                     let editing=!handoff && (detail==0 || !show_exhibit);
                     let object_hit=if free && editing {visible_object_hit(&exhibits,show_exhibit,&world,eye,forward,window_min,tiles)}else{None};
-                    let selected=if free && editing && object_hit.is_none() {picking::pick_window(&world,eye*4.0,forward,2048.0,window_min,tiles)}else{None};
+                    let selected=if free && editing && object_hit.is_none() {picking::pick_window(&world,eye*TERRAIN_SCALE,forward,PICK_REACH,window_min,tiles)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|{
                         let p=brush_origin(&h,brush,snap,aligned,false).unwrap_or(h.cell);
                         [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
                     });
                     let mut data=[[0.0f32;4];CAMERA_VECTORS];
-                    data[..6].copy_from_slice(&[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],(eye*4.0).extend(-window_min[0] as f32*512.0).to_array(),forward.extend(-window_min[1] as f32*512.0).to_array(),right.extend(tiles as f32).to_array(),up.extend(0.0).to_array(),selection]);
+                    data[..6].copy_from_slice(&[[config.width as f32,config.height as f32,if free {1.0}else{0.0},if reference {1.0}else{0.0}],(eye*TERRAIN_SCALE).extend(-window_min[0] as f32*gigavox::residency::TILE_CELLS as f32).to_array(),forward.extend(-window_min[1] as f32*gigavox::residency::TILE_CELLS as f32).to_array(),right.extend(tiles as f32).to_array(),up.extend(0.0).to_array(),selection]);
                     for (i,obj) in exhibits.iter().enumerate(){
                         let pose=obj.pose();
                         let origin=pose.point_to_world(DVec3::ZERO);
                         let axis=|d| (pose.point_to_world(d)-origin).as_vec3();
                         let j=6+i*4;
-                        data[j]=(origin.as_vec3()*4.0).extend(if show_exhibit{pitches[i] as f32*0.25}else{0.0}).to_array();
+                        data[j]=(origin.as_vec3()*TERRAIN_SCALE).extend(if show_exhibit{pitches[i] as f32/TERRAIN_SCALE}else{0.0}).to_array();
                         data[j+1]=axis(DVec3::X).extend(edges[i] as f32).to_array();
                         data[j+2]=axis(DVec3::Y).extend(offsets[i] as f32).to_array();
                         let span=if detail_caps[detail]==0{1}else{(pitches[i]/detail_caps[detail]).max(1)};
                         data[j+3]=axis(DVec3::Z).extend(span as f32).to_array();
                     }
                     data[LIGHT_OFFSET]=sun_direction(sun_azimuth,elevations[sun_elevation]).extend(exhibits.len() as f32).to_array();
-                    data[LIGHT_OFFSET+1]=[shadow_ranges[shadow_level]*4.0,ao_counts[ao_level] as f32,8.0,0.75];
+                    data[LIGHT_OFFSET+1]=[shadow_ranges[shadow_level]*TERRAIN_SCALE,ao_counts[ao_level] as f32,2.0*TERRAIN_SCALE,0.75];
                     data[LIGHT_OFFSET+2]=[lamp_emission[0],lamp_emission[1],lamp_emission[2],0.0];
                     data[LIGHT_OFFSET+3]=[lamp_color[0],lamp_color[1],lamp_color[2],0.0];
                     queue.write_buffer(&camera,0,bytemuck::cast_slice(&data));
@@ -551,7 +561,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.2} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} {} ({}^3) | detail {} | shadow {}m | AO {} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/4.0,if aligned {"Aligned".to_string()}else{format!("Snap {:.2} m",(1u32<<snap.min(brush)) as f32/4.0)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if uploading.is_some(){"Uploading"}else if integrating.is_some(){"Integrating"}else if pending.is_some(){"Generating"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,names[active_exhibit],edges[active_exhibit],detail_names[detail],shadow_ranges[shadow_level],ao_counts[ao_level],if handoff{held_counts.0}else{pool.active()},if handoff{held_counts.1}else{pool.uniform()},if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.4} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} {} ({}^3) | detail {} | shadow {}m | AO {} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/TERRAIN_SCALE,if aligned {"Aligned".to_string()}else{format!("Snap {:.4} m",(1u32<<snap.min(brush)) as f32/TERRAIN_SCALE)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if uploading.is_some(){"Uploading"}else if integrating.is_some(){"Integrating"}else if pending.is_some(){"Generating"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,names[active_exhibit],edges[active_exhibit],detail_names[detail],shadow_ranges[shadow_level],ao_counts[ao_level],if handoff{held_counts.0}else{pool.active()},if handoff{held_counts.1}else{pool.uniform()},if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
@@ -573,14 +583,14 @@ fn sun_direction(azimuth:f32,elevation:f32)->Vec3{
 fn visible_object_hit(objects:&[VoxelObject],enabled:bool,world:&World,eye:Vec3,dir:Vec3,min:[i64;2],tiles:i64)->Option<(usize,ObjectHit)>{
     if !enabled{return None;}
     let (index,hit)=objects.iter().enumerate().filter_map(|(i,obj)|obj.raycast(eye.as_dvec3(),dir.as_dvec3(),512.0).map(|h|(i,h))).min_by(|a,b|a.1.distance_m.total_cmp(&b.1.distance_m))?;
-    if let Some(terrain)=picking::pick_window(world,eye*4.0,dir,2048.0,min,tiles){
+    if let Some(terrain)=picking::pick_window(world,eye*TERRAIN_SCALE,dir,PICK_REACH,min,tiles){
         let mut near=0.0f64;
         for a in 0..3{
             let d=f64::from(dir[a]);
             if d.abs()>1e-9{
-                let lo=terrain.cell[a] as f64*0.25;
+                let lo=terrain.cell[a] as f64/f64::from(TERRAIN_SCALE);
                 let t0=(lo-f64::from(eye[a]))/d;
-                let t1=(lo+0.25-f64::from(eye[a]))/d;
+                let t1=(lo+1.0/f64::from(TERRAIN_SCALE)-f64::from(eye[a]))/d;
                 near=near.max(t0.min(t1));
             }
         }
@@ -630,7 +640,7 @@ mod brush_tests {
         let (i,hit)=visible_object_hit(&objects,true,&world,origin,direction,[-1,-1],4).unwrap();
         assert_eq!(i,1);
         assert!(hit.distance_m<3.0);
-        world.fill_box([-4,0,0],[-3,1,2],3);
+        world.fill_box([-16,0,0],[-12,4,8],3);
         assert!(visible_object_hit(&objects,true,&world,origin,direction,[-1,-1],4).is_none());
         assert!(visible_object_hit(&objects,false,&World::default(),origin,direction,[-1,-1],4).is_none());
     }
@@ -642,8 +652,8 @@ mod brush_tests {
         }}
     }
     #[test] fn wgsl_parses_and_validates(){
-        let source=include_str!("../first_light.wgsl");
-        let module=naga::front::wgsl::parse_str(source).unwrap_or_else(|e|panic!("{}",e.emit_to_string(source)));
+        let source=terrain_shader();
+        let module=naga::front::wgsl::parse_str(&source).unwrap_or_else(|e|panic!("{}",e.emit_to_string(&source)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(),naga::valid::Capabilities::all()).validate(&module).expect("valid WGSL");
         let (_,camera)=module.types.iter().find(|(_,ty)|ty.name.as_deref()==Some("Camera")).expect("Camera type");
         let naga::TypeInner::Struct{members,span}=&camera.inner else{panic!("Camera must be a struct")};
@@ -653,17 +663,18 @@ mod brush_tests {
         }
     }
     #[test] fn journal_clips_and_restores_across_signed_tiles(){
+        use gigavox::residency::TILE_CELLS;
         let mut j=EditJournal::new();
-        record_edit(&mut j,[-2,4,510],[2,8,514],3);
+        record_edit(&mut j,[-2,4,TILE_CELLS-2],[2,8,TILE_CELLS+2],3);
         assert_eq!(j.len(),4);
         let mut w=World::default();
         for edits in j.values(){for &(lo,hi,m) in edits {w.fill_box(lo,hi,m);}}
-        for z in 509..515 {for x in -3..3 {
-            assert_eq!(w.get([x,4,z]),if (-2..2).contains(&x)&&(510..514).contains(&z){3}else{0});
+        for z in TILE_CELLS-3..TILE_CELLS+3 {for x in -3..3 {
+            assert_eq!(w.get([x,4,z]),if (-2..2).contains(&x)&&(TILE_CELLS-2..TILE_CELLS+2).contains(&z){3}else{0});
         }}
         let subset=w.clone_window([0,1],[1,2]);
-        assert_eq!(subset.get([0,4,512]),3);
-        assert_eq!(subset.get([-1,4,512]),0);
+        assert_eq!(subset.get([0,4,TILE_CELLS]),3);
+        assert_eq!(subset.get([-1,4,TILE_CELLS]),0);
     }
     #[test] fn arena_growth_is_bounded(){
         assert_eq!(next_arena_words(8,32),Some(16));
@@ -675,7 +686,7 @@ mod brush_tests {
         generate_region(&mut a,-1,0);generate_region(&mut a,0,0);
         generate_region(&mut b,0,0);generate_region(&mut b,-1,0);
         for z in 0..128 {for x in -3..3 {for y in 0..105 {
-            let p=[x*4,y*4,z*4];
+            let p=[x*gigavox::SUBUNITS,y*gigavox::SUBUNITS,z*gigavox::SUBUNITS];
             assert_eq!(a.get(p),b.get(p));
             if z >= 32 && y <= terrain_height(x,z) { assert_ne!(a.get(p),0); }
         }}}

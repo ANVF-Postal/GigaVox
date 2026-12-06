@@ -10,14 +10,14 @@ struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: 
     return vec4<f32>(p[i],0.0,1.0);
 }
 fn page_at(p: vec3<i32>) -> u32 {
-    let b = p / 32;
+    let b = p / ROOT_EDGE;
     let n=i32(cam.right.w)*16;
     return pages[u32(b.x + n*(b.y + 32*b.z))];
 }
 // Return material and the edge of the terminal cell in finest units.
 fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
     var v=page;
-    var level=5u;
+    var level=ROOT_LEVEL;
     loop {
         if v==0u || (v&0x80000000u)!=0u || level==0u {break;}
         level-=1u;
@@ -72,7 +72,7 @@ struct SurfaceHit {
 fn no_hit()->SurfaceHit{
     return SurfaceHit(vec3<f32>(0.0),-1.0,vec3<f32>(0.0,1.0,0.0),1.0,vec3<f32>(0.0));
 }
-// Object-space ray parameter is in terrain finest units (0.25 m).
+// Object-space ray parameter is in terrain finest units.
 // Each object's samples per terrain unit and packed offset are explicit.
 fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object,reach:f32,reference:bool)->SurfaceHit{
     let miss=no_hit();
@@ -146,7 +146,7 @@ fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object,reach:f32,reference:bool)->S
 fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)->SurfaceHit{
     let offset=vec3<f32>(cam.eye.w,0.0,cam.forward.w);
     let n=i32(cam.right.w)*16;
-    let extent=vec3<f32>(f32(n*32),1024.0,f32(n*32));
+    let extent=vec3<f32>(f32(n*ROOT_EDGE),f32(32*ROOT_EDGE),f32(n*ROOT_EDGE));
     let ro = eye+offset;
     var safe = rd;
     for(var a=0u;a<3u;a++){ if abs(safe[a])<0.000001 { safe[a]=select(-0.000001,0.000001,safe[a]>=0.0); } }
@@ -176,16 +176,16 @@ fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)
     var normal = vec3<f32>(0.0,1.0,0.0);
     if entry >= 0.0 { normal=vec3<f32>(0.0); normal[entry_axis]=-f32(step[entry_axis]); }
     var travel=max(entry,0.0);
-    for(var i=0u;i<u32(n*64+1027);i++){
+    for(var i=0u;i<u32((n*2+32)*ROOT_EDGE+3);i++){
         if travel>=exit {break;}
         if any(p<vec3<i32>(0)) || any(p>=vec3<i32>(extent)){break;}
-        let region = p / 128;
+        let region = p / (4*ROOT_EDGE);
         let empty_region = pages[u32(n*32*n + region.x + (n/4)*(region.y + 8*region.z))] == 0u;
         let page = page_at(p);
         let sampled=sample_cell(p,page);
         if !reference && sampled.x == 0u && (empty_region || sampled.y>1u) {
             // Advance to the next brick boundary. Reconstruct cell DDA there.
-            let span = select(i32(sampled.y),128,empty_region);
+            let span = select(i32(sampled.y),4*ROOT_EDGE,empty_region);
             let b = p / span;
             let edge = vec3<f32>(b*span)+select(vec3<f32>(0.0),vec3<f32>(f32(span)),safe>vec3<f32>(0.0));
             let boundary = (edge-start)*inv;
@@ -269,7 +269,7 @@ fn shade(h:SurfaceHit,eye:vec3<f32>,rd:vec3<f32>)->vec3<f32>{
     if count>0u{
         let tangent=normalize(cross(normal,select(vec3<f32>(0.0,1.0,0.0),vec3<f32>(1.0,0.0,0.0),abs(normal.y)>0.9)));
         let bitangent=cross(normal,tangent);
-        let reach=clamp(h.voxel*8.0,0.5,cam.lighting.z);
+        let reach=clamp(h.voxel*8.0,f32(ROOT_EDGE)/64.0,cam.lighting.z);
         var hits=0u;
         for(var i=0u;i<8u;i++){
             if i>=count{break;}

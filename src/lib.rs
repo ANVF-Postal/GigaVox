@@ -12,9 +12,9 @@ pub mod micro_tree;
 pub mod artistry;
 pub mod residency;
 
-pub const EDGE: usize = 32;
-pub const ROOT_LEVEL: u32 = 5;
-pub const SUBUNITS: i64 = 4;
+pub const ROOT_LEVEL: u32 = 7;
+pub const EDGE: usize = 1 << ROOT_LEVEL;
+pub const SUBUNITS: i64 = 16;
 
 pub type Position = [i64; 3];
 pub type Material = u16;
@@ -29,7 +29,7 @@ pub fn cell_origin(p: Position, level: u32) -> Option<Position> {
     Some(p.map(|v| v.div_euclid(edge) * edge))
 }
 
-// Sparse independently addressed 32³ finest-grid roots (8 world units). Each root is an adaptive octree.
+// Sparse independently addressed 128³ finest-grid roots (8 world units). Each root is an adaptive octree.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Node {
     Leaf(Material),
@@ -175,11 +175,11 @@ mod tests {
     #[test]
     fn negative_and_positive_boundaries() {
         let mut w = World::default();
-        for (i, x) in [-33, -32, -1, 0, 31, 32].into_iter().enumerate() {
+        for (i, x) in [-129, -128, -1, 0, 127, 128].into_iter().enumerate() {
             w.set([x, 0, 0], i as u16 + 1);
         }
         assert_eq!(w.brick_count(), 4);
-        for (i, x) in [-33, -32, -1, 0, 31, 32].into_iter().enumerate() {
+        for (i, x) in [-129, -128, -1, 0, 127, 128].into_iter().enumerate() {
             assert_eq!(w.get([x, 0, 0]), i as u16 + 1);
         }
     }
@@ -187,26 +187,26 @@ mod tests {
     #[test]
     fn adaptive_split_merge_and_negative_roots() {
         let mut w=World::default();
-        assert!(w.set_cell([-1,-1,-1],5,7));
+        assert!(w.set_cell([-1,-1,-1],ROOT_LEVEL,7));
         assert_eq!(w.node_count(),1);
-        assert_eq!(w.get([-32,-32,-32]),7);
+        assert_eq!(w.get([-128,-128,-128]),7);
         assert_eq!(w.get([0,-1,-1]),AIR);
         w.set_cell([-1,-1,-1],1,0);
         assert_eq!(w.leaf_level([-2,-2,-2]),1);
         assert_eq!(w.get([-3,-2,-2]),7);
-        assert_eq!(w.node_count(),33);
+        assert_eq!(w.node_count(),49);
         w.set_cell([-1,-1,-1],1,7);
         assert_eq!(w.node_count(),1);
-        assert_eq!(w.leaf_level([-1,-1,-1]),5);
-        assert!(!w.set_cell([0;3],6,1));
+        assert_eq!(w.leaf_level([-1,-1,-1]),ROOT_LEVEL);
+        assert!(!w.set_cell([0;3],ROOT_LEVEL+1,1));
     }
     #[test]
     fn unaligned_box_crosses_roots(){
         let mut w=World::default();
-        let lo=[-3,29,30];let hi=[29,61,62];
+        let lo=[-3,125,126];let hi=[29,157,158];
         let roots=w.fill_box(lo,hi,3);
         assert_eq!(roots.len(),8);
-        for z in 29..63 {for y in 28..62 {for x in -4..30 {
+        for z in 125..159 {for y in 124..158 {for x in -4..30 {
             let p=[x,y,z];
             assert_eq!(w.get(p),if (0..3).all(|a|p[a]>=lo[a]&&p[a]<hi[a]){3}else{0});
         }}}

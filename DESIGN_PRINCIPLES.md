@@ -10,7 +10,7 @@ Initially CPU owns terrain and object geometry. Derived render/collision/acousti
 Material/occupancy conversions must preserve semantics when advertised as lossless. Lossy conversions explicitly declare purpose, resolution, error and unsupported attributes. Rendering LOD, collision simplification and simulation resolution never silently erase fine authoritative geometry. Keep a simple reference implementation and test optimized paths against it.
 
 ## 4. Physical scale and coordinate frames are explicit
-Y-up, right-handed, SI units. Signed integer global lattice for static terrain; Euclidean division for negative positions. Local volumes have explicit pitch and transform. Use checked bounds, half-open integer boxes and explicit conversions. Current terrain pitch is 0.25 m; candidate local pitch is 1/64 m. Do not silently reinterpret existing coordinates. A future unified finer lattice requires migration and precision tests.
+Y-up, right-handed, SI units. Signed integer global lattice for static terrain; Euclidean division for negative positions. Local volumes have explicit pitch and transform. Use checked bounds, half-open integer boxes and explicit conversions. Current terrain pitch is 1/16 m; local volumes specify their own pitch. Version changes must keep physical scale explicit and migrate persisted coordinates before reuse.
 
 ## 5. Storage alignment does not dictate editing
 Brush dimensions and snapping are independent. Cross-root and cross-region edits are ordinary transactions. Static terrain stays lattice-aligned, while dynamic objects may freely translate/rotate in their own frames. Preserve placement collision rules and distinguish preview from actual edit.

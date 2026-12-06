@@ -136,3 +136,7 @@ Generation remains on a worker; after incoming tiles are ready, the render threa
 Generator version 3 adds a fixed comparison plot centred at world origin. Surface geometry uses 25 cm samples in the inner square, 50 cm samples in the surrounding band, and the original 1 m sampling beyond. Finer samples evaluate the existing height field at sub-metre positions and add small-scale relief. The outer band eases into the original surface at its edge. The terrain lattice and edit journal still use quarter-metre coordinates. The plot exercises fine terrain generation, picking, edits, and unload/reload ahead of camera-driven LOD. F1 visits the plot. See README for the reproduction route.
 
 Cloud validation: all 45 tests passed, including the terrain detail and signed-boundary edit replay test. The optimized viewer type check passed. The viewer launch stopped before creating a window because the shell had no X11 or Wayland display. Visual comparison and GPU timing are pending.
+
+## World Detail I — 6.25 cm terrain core
+
+Generator version 4 adds an 8 × 8 m core at 6.25 cm pitch. The 25 cm, 50 cm, and 1 m bands retain their physical dimensions. The signed terrain lattice uses 16 samples per metre and the adaptive octree gains two levels, keeping roots 8 m wide and streaming tiles 128 m wide. Picking, brush sizes, GPU traversal and edit replay use the finer lattice. No persisted terrain format exists to migrate. F1 starts inside the core. GPU visual comparison and timing remain pending.
