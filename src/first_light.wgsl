@@ -1,7 +1,7 @@
 @group(0) @binding(0) var<storage, read> cells: array<u32>;
 @group(0) @binding(2) var<storage, read> pages: array<u32>;
 struct Object { origin:vec4<f32>, x:vec4<f32>, y:vec4<f32>, z:vec4<f32> }
-struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, objects:array<Object,8>, sun:vec4<f32>, lighting:vec4<f32>, lamp:vec4<f32>, lamp_color:vec4<f32>, lod:vec4<f32> }
+struct Camera { viewport: vec4<f32>, eye: vec4<f32>, forward: vec4<f32>, right: vec4<f32>, up: vec4<f32>, selection: vec4<f32>, objects:array<Object,9>, sun:vec4<f32>, lighting:vec4<f32>, lamp:vec4<f32>, lamp_color:vec4<f32>, lod:vec4<f32> }
 @group(0) @binding(3) var<storage,read> object_cells: array<u32>;
 @group(0) @binding(1) var<uniform> cam: Camera;
 
@@ -153,6 +153,13 @@ fn terrain_span(p: vec3<i32>, camera: vec3<i32>) -> i32 {
     return 1;
 }
 
+fn stone_grain(cell: vec3<i32>) -> f32 {
+    let q = vec3<u32>(cell);
+    var h = q.x*1597334677u ^ q.y*3812015801u ^ q.z*2798796415u;
+    h = (h ^ (h >> 15u)) * 2246822519u;
+    return f32(h >> 24u) / 255.0;
+}
+
 fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)->SurfaceHit{
     let offset=vec3<f32>(cam.eye.w,0.0,cam.forward.w);
     let n=i32(cam.right.w)*16;
@@ -224,7 +231,13 @@ fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)
         if m != 0u {
             var color = vec3<f32>(0.36,0.27,0.18);
             if m==1u {color=vec3<f32>(0.19,0.43,0.12);}
-            if m==3u {color=vec3<f32>(0.56,0.59,0.63);}
+            if m==3u {
+                let cell = p - vec3<i32>(offset);
+                let grain = stone_grain(cell);
+                let strata = sin(f32(cell.y)*0.48 + sin(f32(cell.x)*0.09) + cos(f32(cell.z)*0.08));
+                let mineral = 0.5*grain + 0.3*stone_grain(vec3<i32>(floor(vec3<f32>(cell)/4.0))) + 0.2*(0.5+0.5*strata);
+                color = mix(vec3<f32>(0.27,0.29,0.32),vec3<f32>(0.70,0.66,0.56),mineral);
+            }
             if m==4u {color=vec3<f32>(0.65,0.29,0.09);}
             if m==5u {color=cam.lamp_color.xyz;}
             if m==6u {color=vec3<f32>(0.085,0.28,0.17);}
@@ -251,7 +264,7 @@ fn scene_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,primary:bool)->SurfaceHit{
     let reference=primary && cam.viewport.w>=0.5;
     var nearest=no_hit();
     var limit=reach;
-    for(var j=0u;j<min(u32(cam.sun.w),8u);j++){
+    for(var j=0u;j<min(u32(cam.sun.w),9u);j++){
         let h=object_hit(eye,rd,cam.objects[j],limit,reference);
         if h.t>=0.0 && h.t<limit{
             nearest=h;
@@ -266,7 +279,7 @@ fn scene_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,primary:bool)->SurfaceHit{
 // Secondary queries use the same geometry and never call the lighting routine.
 fn blocked(eye:vec3<f32>,rd:vec3<f32>,reach:f32)->bool{
     if terrain_hit(eye,rd,reach,false,false).t>=0.0{return true;}
-    for(var j=0u;j<min(u32(cam.sun.w),8u);j++){
+    for(var j=0u;j<min(u32(cam.sun.w),9u);j++){
         if object_hit(eye,rd,cam.objects[j],reach,false).t>=0.0{return true;}
     }
     return false;

@@ -4,7 +4,7 @@ use crate::{
     micro_demo,
     micro_tree::MicroTree,
     objects::{Pose, VoxelObject},
-    volume::{Bounds, DenseVolume, Descriptor, EditVolume, Frame, Pitch},
+    volume::{Bounds, DenseVolume, Descriptor, EditVolume, Frame, Pitch, ReadVolume},
     Position, World, SUBUNITS,
 };
 use glam::{DQuat, DVec3};
@@ -12,7 +12,7 @@ use glam::{DQuat, DVec3};
 const POOL_CELLS: usize = POOL_EDGE * POOL_EDGE * POOL_EDGE;
 const LOG_PITCH: u32 = 8;
 const SCALE: f64 = SUBUNITS as f64;
-const LOG_SIZE: DVec3 = DVec3::new(2.0, 0.5, 0.5);
+const LOG_CELL: i64 = SUBUNITS / LOG_PITCH as i64;
 
 fn occupied(world: &World, lo: Position, hi: Position) -> bool {
     world.intersects_solid(
@@ -25,6 +25,7 @@ pub struct FallingLog {
     pub object: VoxelObject,
     y: f64,
     velocity: f64,
+    column_bottom: [[usize; 4]; LOG_EDGE],
 }
 
 impl FallingLog {
@@ -62,6 +63,7 @@ impl FallingLog {
             object,
             y: origin.y,
             velocity: 0.0,
+            column_bottom: [[0; 4]; LOG_EDGE],
         }
     }
 
@@ -69,22 +71,35 @@ impl FallingLog {
         MicroTree::build(LOG_EDGE, &micro_demo::packed(&self.object))
     }
 
+    pub fn carve(&mut self, p: Position) {
+        self.object.set(p, 0).expect("picked log voxel");
+        let [x, _, z] = p;
+        self.column_bottom[x as usize][z as usize] = (0..4)
+            .find(|&y| self.object.volume().sample([x, y, z]).unwrap_or(0) != 0)
+            .unwrap_or(4) as usize;
+    }
+
     pub fn advance(&mut self, world: &World, dt: f64) {
         self.velocity = (self.velocity - 9.81 * dt).max(-24.0);
         let mut origin = self.object.pose().point_to_world(DVec3::ZERO);
         let proposed = (self.y + self.velocity * dt).max(0.0);
         let bottom = (proposed * SCALE).floor() as i64;
-        let mut lo = (origin * SCALE).floor().as_i64vec3().to_array();
-        let mut hi = ((origin + LOG_SIZE) * SCALE)
-            .ceil()
-            .as_i64vec3()
-            .to_array();
-        // Scan the swept bottom interval from top to bottom. The first
-        // occupied layer supports the body even when a frame spans many cells.
-        for y in (bottom..lo[1]).rev() {
-            lo[1] = y;
-            hi[1] = y + 1;
-            if occupied(world, lo, hi) {
+        let [ox, oy, oz] = (origin * SCALE).floor().as_i64vec3().to_array();
+        for y in (bottom..oy).rev() {
+            let supported = self.column_bottom.iter().enumerate().any(|(x, row)| {
+                row.iter().enumerate().any(|(z, &base)| {
+                    if base == 4 {
+                        return false;
+                    }
+                    let lo = [
+                        ox + x as i64 * LOG_CELL,
+                        y + base as i64 * LOG_CELL,
+                        oz + z as i64 * LOG_CELL,
+                    ];
+                    occupied(world, lo, [lo[0] + LOG_CELL, lo[1] + 1, lo[2] + LOG_CELL])
+                })
+            });
+            if supported {
                 self.y = (y + 1) as f64 / SCALE;
                 self.velocity = 0.0;
                 break;
@@ -244,6 +259,23 @@ mod tests {
             .enumerate()
             .any(|(i, &v)| v && i % POOL_EDGE >= 8));
         assert!(pool.take_mesh().unwrap().words().len() <= Pool::max_mesh_words());
+    }
+
+    #[test]
+    fn carving_the_logs_underside_changes_its_resting_height() {
+        let mut world = World::default();
+        forest::populate(&mut world, [0, -128], 128);
+        let mut log = FallingLog::new();
+        let initial_y = log.y;
+        for x in 8..12 {
+            for z in 0..4 {
+                log.carve([x, 0, z]);
+            }
+        }
+        for _ in 0..60 {
+            log.advance(&world, 1.0 / 60.0);
+        }
+        assert_eq!(log.y, initial_y - 1.0 / LOG_PITCH as f64);
     }
 
     #[test]

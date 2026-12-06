@@ -23,7 +23,7 @@ struct UploadState{
     next:[i64;2],tiles:i64,prepared:Prepared,cursor:UploadCursor,
     page_position:usize,node_bytes:usize,frames:usize,max_batch_ms:f64,start:Instant,
 }
-const MAX_OBJECTS:usize=8;
+const MAX_OBJECTS:usize=9;
 const LIGHT_OFFSET:usize=6+MAX_OBJECTS*4;
 const CAMERA_VECTORS:usize=LIGHT_OFFSET+5;
 const CAMERA_BYTES:u64=(CAMERA_VECTORS*16) as u64;
@@ -48,6 +48,11 @@ fn forest_interaction_view(at_log: bool) -> (Vec3, Vec3) {
     let target = if at_log { Vec3::new(1.25, 1.3, 0.25) } else { Vec3::new(3.75, 1.25, 3.75) };
     let view = if at_log { Vec3::new(0.0, 0.6, 3.0) } else { Vec3::new(3.0, 0.9, 0.0) };
     (site + target + view, -view.normalize())
+}
+
+fn pine_view() -> (Vec3, Vec3) {
+    let height = gigavox::terrain::height(27, 8) as f32;
+    (Vec3::new(26.78, height + 2.03, 6.0), Vec3::Z)
 }
 
 fn initial_world(journal: &EditJournal) -> World {
@@ -130,7 +135,7 @@ async fn run() {
         artistry::generate(Natural::Tree,4,origins[3],42),
         artistry::generate(Natural::Rock,5,origins[4],43),
         artistry::generate(Natural::Fern,6,origins[5],44)];
-    assert!(exhibits.len()+2<=MAX_OBJECTS);
+    assert!(exhibits.len()+3<=MAX_OBJECTS);
     let edges:Vec<usize>=exhibits.iter().map(|o|o.volume().descriptor().bounds.dimensions().unwrap()[0]).collect();
     let pitches:Vec<usize>=exhibits.iter().map(|o|o.volume().descriptor().pitch.samples_per_metre() as usize).collect();
     let mut exhibit_angles=vec![0.45f64,0.45,0.45,0.0,0.0,0.0];
@@ -147,7 +152,8 @@ async fn run() {
     let (log_slot, water_slot) = (exhibits.len(), exhibits.len() + 1);
     let mut forest_log = forest_sim::FallingLog::new();
     let log_offset = object_data.len();
-    object_data.extend_from_slice(forest_log.mesh().words());
+    let mut log_mesh = forest_log.mesh();
+    object_data.extend_from_slice(log_mesh.words());
     let mut water = forest_sim::Pool::new();
     let mut water_dirty = true;
     let water_offset = object_data.len();
@@ -155,6 +161,11 @@ async fn run() {
     object_data.resize(water_offset + water_capacity, 0);
     let mut log_clock = 0.0;
     let mut water_clock = 0.0;
+    let grass_slot = water_slot + 1;
+    let grass_capacity = MicroTree::build(gigavox::meadow::EDGE, &vec![1; gigavox::meadow::EDGE.pow(3)]).words().len();
+    let grass_base = object_data.len();
+    object_data.resize(grass_base + gigavox::meadow::FRAMES * grass_capacity, 0);
+    let mut grass_dirty = true;
     assert!(object_data.len()<=max_arena_words && object_data.len()<=1<<24,"Object cache exceeds binding or exact offset limit");
     let object_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Independent microvoxel arena"),size:(object_data.len()*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     queue.write_buffer(&object_buffer,0,bytemuck::cast_slice(&object_data));
@@ -207,14 +218,14 @@ async fn run() {
     let mut changes=ChangeTracker::default();
     let mut vsync=true;
     let mut reference=false;
-    let mut terrain_lod = true;
+    let mut terrain_lod = false;
     let mut lod_anchor: Option<[f32; 2]> = None;
     let mut streaming=true;
     let mut brush=gigavox::SUBUNITS.trailing_zeros();
     let mut snap=0u32;
     let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: orbit/free flight; P: walk/free flight; WASD: move; Space: jump or pause orbit; E/Q: fly up/down; Shift: move faster; wheel: flight speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; F1: visit forest clearing; U: visit suspended log; I: visit pool outlet; Ctrl+S: save terrain; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; F12: toggle terrain LOD; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
+    println!("Tab: orbit/free flight; P: walk/free flight; WASD: move; Space: jump or pause orbit; E/Q: fly up/down; Shift: move faster; wheel: flight speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; F1: visit forest clearing; T: visit a cuttable pine; U: visit suspended log; I: visit pool outlet; Ctrl+S: save terrain; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; F12: toggle terrain LOD; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -281,19 +292,21 @@ async fn run() {
                                     pitch = -0.3;
                                     speed = 3.0;
                                 },
-                                KeyCode::KeyU | KeyCode::KeyI => {
+                                KeyCode::KeyU | KeyCode::KeyI | KeyCode::KeyT => {
                                     let at_log = key == KeyCode::KeyU;
                                     player = None;
                                     free = true;
                                     keys.clear();
                                     captured = capture(&window);
-                                    let (target_eye, direction) = forest_interaction_view(at_log);
+                                    let at_pine = key == KeyCode::KeyT;
+                                    let (target_eye, direction) = if at_pine { pine_view() } else { forest_interaction_view(at_log) };
                                     eye = target_eye;
                                     yaw = direction.z.atan2(direction.x);
                                     pitch = direction.y.asin();
                                     speed = 3.0;
                                     brush = 3;
-                                    aligned = true;
+                                    aligned = !at_pine;
+                                    if at_pine { snap = 0; }
                                 },
                                 KeyCode::F2 if can_uncap && !minimized => {
                                     vsync=!vsync;
@@ -360,9 +373,14 @@ async fn run() {
                             println!("Object {}: microvoxel removed at {:?}; {edit_bytes} B uploaded (sample and hierarchy summaries)",exhibits[i].id(),h.cell);
                         }
                     }
-                    else if visible_object_hit(std::slice::from_ref(&forest_log.object), in_window([0,-1],window_min,tiles),
-                        &world,eye,direction(yaw,pitch),window_min,tiles,reach).is_some() {
-                        println!("Carve the support beneath the log to drop it");
+                    else if let Some((_,hit)) = visible_object_hit(std::slice::from_ref(&forest_log.object), in_window([0,-1],window_min,tiles),
+                        &world,eye,direction(yaw,pitch),window_min,tiles,reach) {
+                        if button==MouseButton::Left {
+                            forest_log.carve(hit.cell);
+                            for index in log_mesh.remove(hit.cell).expect("picked log cache sample") {
+                                queue.write_buffer(&object_buffer, ((log_offset+index)*4) as u64, bytemuck::bytes_of(&log_mesh.words()[index]));
+                            }
+                        }
                     }
                     else if let Some(hit)=picking::pick_window(&world,eye*TERRAIN_SCALE,direction(yaw,pitch),reach*TERRAIN_SCALE,window_min,tiles) {
                         let edge=1i64<<brush;
@@ -387,7 +405,21 @@ async fn run() {
                                 let mut previous_nodes=0;
                                 for z in lo_root[2]..=hi_root[2]{for y in lo_root[1]..=hi_root[1]{for x in lo_root[0]..=hi_root[0]{previous_nodes+=world.root_node_count([x,y,z]);}}}
                                 let change=changes.prepare(changes.current(),Fill{bounds:Bounds::new(origin,hi).expect("valid brush"),material:m}).expect("edit revision available");
-                                let roots=world.fill_box(origin,hi,m);
+                                let mut roots=world.fill_box(origin,hi,m);
+                                let drops = if !placing && old.iter().any(|(_, material)| *material != 0) {
+                                    gigavox::detachment::settle(&mut world, origin, hi, window_min, tiles,
+                                        |lo,hi| player.as_ref().is_some_and(|p|p.overlaps_box(lo,hi)))
+                                } else { Vec::new() };
+                                for (lo, hi, _) in drops.iter().flat_map(|body| body.edits()) {
+                                    let low = lo.map(|v| v.div_euclid(gigavox::EDGE as i64));
+                                    let high = hi.map(|v| (v - 1).div_euclid(gigavox::EDGE as i64));
+                                    for z in low[2]..=high[2] {
+                                        for y in low[1]..=high[1] {
+                                            for x in low[0]..=high[0] { roots.push([x, y, z]); }
+                                        }
+                                    }
+                                }
+                                roots.sort_unstable();roots.dedup();
                                 let mut updates=pool.update_roots(&world,&roots,arena_words);
                                 let mut grew=false;
                                 let mut attempted_words=arena_words;
@@ -431,9 +463,15 @@ async fn run() {
                                     println!("GPU arena grew: {} -> {} bytes",old_words*4,arena_words*4);
                                 }
                                 if let Some(updates)=updates {
-                                    nodes=nodes-previous_nodes+roots.iter().map(|&r|world.root_node_count(r)).sum::<usize>();
+                                    nodes=if drops.is_empty() {nodes-previous_nodes+roots.iter().map(|&r|world.root_node_count(r)).sum::<usize>()} else {world.node_count()};
                                     changes.publish(&change).expect("single-owner edit revision");
                                     record_edit(&mut journal,origin,hi,m);
+                                    for (lo, hi, material) in drops.iter().flat_map(|body| body.edits()) {
+                                        record_edit(&mut journal, lo, hi, material);
+                                    }
+                                    let grass = gigavox::meadow::origin();
+                                    grass_dirty |= !drops.is_empty() || (0..3).all(|a| hi[a]>grass[a] && origin[a]<grass[a]+gigavox::meadow::EDGE as i64);
+                                    water_dirty |= !drops.is_empty();
                                     save_dirty = true;
                                     let pool_min = forest::pool_origin();
                                     let pool_edge = forest::POOL_CELL * forest::POOL_EDGE as i64;
@@ -457,6 +495,7 @@ async fn run() {
                                     }
                                     println!("Edit revision {}: {} roots, origin {origin:?}, brush {:.4} m, material {m}, {edit_bytes} B uploaded",change.after.value(),roots.len(),edge as f32/TERRAIN_SCALE);
                                 } else {
+                                    for body in drops.iter().rev() { body.undo(&mut world); }
                                     for (q,v) in old {world.set(q,v);}
                                     eprintln!("Adaptive arena device limit or allocation failure; edit rejected");
                                 }
@@ -644,6 +683,13 @@ async fn run() {
                     let log_visible = in_window([0,-1],window_min,tiles);
                     let water_visible = in_window([0,0],window_min,tiles);
                     if !handoff {
+                        if water_visible && grass_dirty {
+                            for frame in 0..gigavox::meadow::FRAMES {
+                                let mesh = gigavox::meadow::mesh(&world,frame);
+                                queue.write_buffer(&object_buffer, ((grass_base + frame*grass_capacity)*4) as u64, bytemuck::cast_slice(mesh.words()));
+                            }
+                            grass_dirty = false;
+                        }
                         if log_visible {
                             log_clock += f64::from(dt);
                             while log_clock >= 1.0/120.0 {
@@ -692,6 +738,7 @@ async fn run() {
                     }
                     for (slot, origin, edge, pitch, offset, visible) in [
                         (log_slot, forest_log.object.pose().point_to_world(DVec3::ZERO), forest::LOG_EDGE, 8.0, log_offset, log_visible),
+                        (grass_slot, forest::metres(gigavox::meadow::origin()), gigavox::meadow::EDGE, 16.0, grass_base + (start.elapsed().as_millis() as usize / 220 % gigavox::meadow::FRAMES)*grass_capacity, water_visible),
                         (water_slot, forest::metres(forest::pool_origin()), forest::POOL_EDGE, 2.0, water_offset, water_visible),
                     ] {
                         let j = 6 + slot * 4;
@@ -700,7 +747,7 @@ async fn run() {
                         data[j+2] = Vec3::Y.extend(offset as f32).to_array();
                         data[j+3] = Vec3::Z.extend(1.0).to_array();
                     }
-                    data[LIGHT_OFFSET]=sun_direction(sun_azimuth,elevations[sun_elevation]).extend((water_slot+1) as f32).to_array();
+                    data[LIGHT_OFFSET]=sun_direction(sun_azimuth,elevations[sun_elevation]).extend((grass_slot+1) as f32).to_array();
                     data[LIGHT_OFFSET+1]=[shadow_ranges[shadow_level]*TERRAIN_SCALE,ao_counts[ao_level] as f32,2.0*TERRAIN_SCALE,0.75];
                     data[LIGHT_OFFSET+2]=[lamp_emission[0],lamp_emission[1],lamp_emission[2],0.0];
                     data[LIGHT_OFFSET+3]=[lamp_color[0],lamp_color[1],lamp_color[2],0.0];
@@ -839,6 +886,20 @@ mod brush_tests {
     }
 
     #[test]
+    fn pine_shortcut_severs_a_generated_crown_with_one_cut() {
+        let mut world = World::default();
+        generate_region(&mut world, 0, 0);
+        let (eye, direction) = pine_view();
+        let hit = picking::pick_window(&world, eye*TERRAIN_SCALE, direction, WALK_REACH_M*TERRAIN_SCALE, [0,0], 1).unwrap();
+        let lo = brush_origin(&hit, 3, 0, false, false).unwrap();
+        let hi = lo.map(|v| v+8);
+        assert_eq!(world.get(hit.cell), 4);
+        world.fill_box(lo, hi, 0);
+        let drops = gigavox::detachment::settle(&mut world, lo, hi, [0,0], 1, |_,_| false);
+        assert!(drops.iter().any(|d| d.distance == 8 && d.leaves.iter().any(|l| l.material == 6)));
+    }
+
+    #[test]
     fn can_enter_walking_mode_at_the_detail_plot() {
         let mut world = World::default();
         generate_region(&mut world, -1, -1);
@@ -880,7 +941,7 @@ mod brush_tests {
         let (_,camera)=module.types.iter().find(|(_,ty)|ty.name.as_deref()==Some("Camera")).expect("Camera type");
         let naga::TypeInner::Struct{members,span}=&camera.inner else{panic!("Camera must be a struct")};
         assert_eq!(u64::from(*span),CAMERA_BYTES);
-        for (name,offset) in [("objects",96),("sun",608),("lighting",624),("lamp",640),("lamp_color",656),("lod",672)]{
+        for (name,offset) in [("objects",96),("sun",672),("lighting",688),("lamp",704),("lamp_color",720),("lod",736)]{
             assert_eq!(members.iter().find(|m|m.name.as_deref()==Some(name)).unwrap().offset,offset);
         }
     }

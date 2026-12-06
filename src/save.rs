@@ -63,7 +63,7 @@ pub fn load(path: &Path) -> io::Result<EditJournal> {
             || ![0, 2]
                 .into_iter()
                 .all(|i| lo[i].div_euclid(TILE_CELLS) == (hi[i] - 1).div_euclid(TILE_CELLS))
-            || !(0..=5).contains(&material)
+            || !(0..=7).contains(&material)
         {
             return Err(invalid(
                 "terrain edit outside supported bounds or materials",

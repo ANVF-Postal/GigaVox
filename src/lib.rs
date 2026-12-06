@@ -13,6 +13,8 @@ pub mod artistry;
 pub mod residency;
 pub mod save;
 pub mod forest;
+pub mod meadow;
+pub mod detachment;
 pub mod forest_sim;
 
 pub const ROOT_LEVEL: u32 = 7;
