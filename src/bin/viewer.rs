@@ -7,6 +7,8 @@ use winit::{event::{DeviceEvent, MouseButton, MouseScrollDelta}, window::CursorG
 use gpu_bricks::{Pool,MAX_TILES,page_words};
 #[path = "../streaming.rs"] mod streaming;
 use streaming::{Integration,Prepared,UploadCursor};
+#[path = "../player.rs"] mod player;
+use player::{Player, Terrain};
 use gigavox::World;
 use gigavox::residency::{EditJournal,generate_region,terrain_height,record_edit,generate_incoming,in_window};
 use gigavox::material::MaterialRegistry;
@@ -34,7 +36,12 @@ fn terrain_shader() -> String {
 }
 
 const TERRAIN_SCALE: f32 = gigavox::SUBUNITS as f32;
-const PICK_REACH: f32 = 512.0 * TERRAIN_SCALE;
+const FLY_REACH_M: f32 = 512.0;
+const WALK_REACH_M: f32 = 6.0;
+
+fn detail_plot_eye() -> Vec3 {
+    Vec3::new(-3.0, terrain_height(-3, -3) as f32 + 2.5, -3.0)
+}
 
 fn main() {
     pollster::block_on(run());
@@ -143,6 +150,7 @@ async fn run() {
     let mut last = Instant::now();
     let mut minimized = false;
     let mut free = false;
+    let mut player: Option<Player> = None;
     let mut captured = false;
     let mut keys = HashSet::new();
     let mut eye = Vec3::new((window_min[0]+tiles/2) as f32*128.0+angle.cos()*(tiles as f32*75.0),175.0,(window_min[1]+tiles/2) as f32*128.0+angle.sin()*(tiles as f32*75.0));
@@ -170,7 +178,7 @@ async fn run() {
     let mut snap=0u32;
     let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: toggle free flight; WASD, E/Q: move; Shift: boost; wheel: speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; Space: pause orbit; F1: visit terrain detail plot; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
+    println!("Tab: orbit/free flight; P: walk/free flight; WASD: move; Space: jump or pause orbit; E/Q: fly up/down; Shift: move faster; wheel: flight speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; F1: visit terrain detail plot; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -191,6 +199,7 @@ async fn run() {
                                 },
                                 KeyCode::Tab => {
                                     free=!free; keys.clear();
+                                    player = None;
                                     if !free {eye=Vec3::new((window_min[0]+tiles/2) as f32*128.0+angle.cos()*(tiles as f32*75.0),175.0,(window_min[1]+tiles/2) as f32*128.0+angle.sin()*(tiles as f32*75.0));}
                                     if free {
                                         let f=(Vec3::new((window_min[0]+tiles/2) as f32*128.0,40.0,(window_min[1]+tiles/2) as f32*128.0)-eye).normalize();
@@ -198,12 +207,34 @@ async fn run() {
                                         captured=capture(&window);
                                     } else { release(&window); captured=false; }
                                 },
-                                KeyCode::Space if !free => orbit=!orbit,
+                                KeyCode::Space => {
+                                    if let Some(player) = &mut player {
+                                        player.queue_jump();
+                                    } else if !free {
+                                        orbit = !orbit;
+                                    }
+                                },
+                                KeyCode::KeyP if free => {
+                                    if player.take().is_some() {
+                                        keys.clear();
+                                    } else if integrating.is_none() && uploading.is_none() {
+                                        let terrain = Terrain { world: &world, window: window_min, tiles };
+                                        player = Player::from_eye(eye.as_dvec3(), &terrain);
+                                        if let Some(player) = &player {
+                                            eye = player.eye().as_vec3();
+                                            keys.clear();
+                                            captured = capture(&window);
+                                        } else {
+                                            println!("Walking needs room for a 2 m capsule inside the loaded terrain");
+                                        }
+                                    }
+                                },
                                 KeyCode::F1 => {
+                                    player = None;
                                     free = true;
                                     keys.clear();
                                     captured = capture(&window);
-                                    eye = Vec3::new(-3.0, terrain_height(-3, -3) as f32 + 2.5, -3.0);
+                                    eye = detail_plot_eye();
                                     yaw = std::f32::consts::FRAC_PI_4;
                                     pitch = -0.3;
                                     speed = 3.0;
@@ -214,6 +245,7 @@ async fn run() {
                                     surface.configure(&device,&config);
                                 },
                                 KeyCode::F7 => {
+                                    player = None;
                                     free=true;keys.clear();captured=capture(&window);
                                     let size=edges[active_exhibit] as f64/pitches[active_exhibit] as f64;
                                     let target=exhibits[active_exhibit].pose().point_to_world(DVec3::new(0.5,0.45,0.5)*size).as_vec3();
@@ -252,15 +284,16 @@ async fn run() {
                     }
                 },
                 WindowEvent::Focused(false) => { keys.clear(); release(&window); captured=false; },
-                WindowEvent::MouseWheel {delta,..} if captured => {
+                WindowEvent::MouseWheel {delta,..} if captured && player.is_none() => {
                     let amount=match delta {MouseScrollDelta::LineDelta(_,y)=>y,MouseScrollDelta::PixelDelta(p)=>p.y as f32/120.0};
                     speed=(speed*1.2f32.powf(amount)).clamp(0.05,80.0);
                 },
                 WindowEvent::MouseInput {state:ElementState::Pressed,button,..} if free => {
+                    let reach = if player.is_some() { WALK_REACH_M } else { FLY_REACH_M };
                     if !captured { captured=capture(&window); }
                     else if integrating.is_some() || uploading.is_some(){println!("World handoff in progress; retry edit after publication");}
                     else if detail!=0 && show_exhibit {println!("Switch F11 to Native detail or hide exhibits (F9) before editing");}
-                    else if let Some((i,h))=visible_object_hit(&exhibits,show_exhibit,&world,eye,direction(yaw,pitch),window_min,tiles){
+                    else if let Some((i,h))=visible_object_hit(&exhibits,show_exhibit,&world,eye,direction(yaw,pitch),window_min,tiles,reach){
                         if button==MouseButton::Left{
                             exhibits[i].set(h.cell,0).expect("valid picked sample");
                             let changed=trees[i].remove(h.cell).expect("valid picked index");
@@ -270,7 +303,7 @@ async fn run() {
                             println!("Object {}: microvoxel removed at {:?}; {edit_bytes} B uploaded (sample and hierarchy summaries)",exhibits[i].id(),h.cell);
                         }
                     }
-                    else if let Some(hit)=picking::pick_window(&world,eye*TERRAIN_SCALE,direction(yaw,pitch),PICK_REACH,window_min,tiles) {
+                    else if let Some(hit)=picking::pick_window(&world,eye*TERRAIN_SCALE,direction(yaw,pitch),reach*TERRAIN_SCALE,window_min,tiles) {
                         let edge=1i64<<brush;
                         let placing=button==MouseButton::Right;
                         if placing || button==MouseButton::Left {
@@ -279,7 +312,9 @@ async fn run() {
                             let hi=origin.map(|v|v+edge);
                             let fits=picking::inside_window(origin,window_min,tiles)&&picking::inside_window(hi.map(|v|v-1),window_min,tiles);
                             let empty=!placing || (0..edge).all(|z|(0..edge).all(|y|(0..edge).all(|x|world.get([origin[0]+x,origin[1]+y,origin[2]+z])==0)));
-                            if fits && empty {
+                            let overlaps_player = placing && player.as_ref().is_some_and(|p| p.overlaps_box(origin, hi));
+                            if overlaps_player { println!("Placement intersects the player capsule"); }
+                            if fits && empty && !overlaps_player {
                                 // Save the affected aligned cube for rollback if arena capacity is exceeded.
                                 let mut old=Vec::new();
                                 for z in 0..edge {for y in 0..edge {for x in 0..edge {
@@ -375,7 +410,23 @@ async fn run() {
                     if free {
                         forward=direction(yaw,pitch);
                         let right=forward.cross(Vec3::Y).normalize();
-                        if captured {
+                        if let Some(player) = &mut player {
+                            if integrating.is_none() && uploading.is_none() {
+                                let horizontal = direction(yaw, 0.0);
+                                let mut movement = Vec3::ZERO;
+                                if captured {
+                                    for (key, delta) in [(KeyCode::KeyW, horizontal), (KeyCode::KeyS, -horizontal),
+                                        (KeyCode::KeyD, right), (KeyCode::KeyA, -right)] {
+                                        if keys.contains(&key) { movement += delta; }
+                                    }
+                                }
+                                let sprint = captured && (keys.contains(&KeyCode::ShiftLeft) || keys.contains(&KeyCode::ShiftRight));
+                                let movement = movement.normalize_or_zero().as_dvec3() * if sprint { 6.0 } else { 3.5 };
+                                let terrain = Terrain { world: &world, window: window_min, tiles };
+                                player.advance(&terrain, movement, f64::from(dt));
+                                eye = player.eye().as_vec3();
+                            }
+                        } else if captured {
                             let mut movement=Vec3::ZERO;
                             for (key,v) in [(KeyCode::KeyW,forward),(KeyCode::KeyS,-forward),(KeyCode::KeyD,right),(KeyCode::KeyA,-right),(KeyCode::KeyE,Vec3::Y),(KeyCode::KeyQ,-Vec3::Y)] {
                                 if keys.contains(&key) { movement+=v; }
@@ -504,7 +555,11 @@ async fn run() {
                         let region=[(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128)];
                         let next_tiles=requested_tiles;
                         let margin=next_tiles/2-1;
-                        let next=if free {[region[0]-margin,region[1]-margin]}else{[window_min[0]+tiles/2-next_tiles/2,window_min[1]+tiles/2-next_tiles/2]};
+                        let next=if player.is_some() {
+                            // Center on the nearest tile boundary so walking can
+                            // request the next tiles before meeting a resident edge.
+                            [eye.x, eye.z].map(|v| ((v + 64.0) / 128.0).floor() as i64 - next_tiles / 2)
+                        } else if free {[region[0]-margin,region[1]-margin]}else{[window_min[0]+tiles/2-next_tiles/2,window_min[1]+tiles/2-next_tiles/2]};
                         if next!=window_min || next_tiles!=tiles {
                             let old=window_min;let old_tiles=tiles;
                             let (tx,rx)=std::sync::mpsc::channel();
@@ -522,8 +577,9 @@ async fn run() {
                     let up=right.cross(forward);
                     let handoff=integrating.is_some()||uploading.is_some();
                     let editing=!handoff && (detail==0 || !show_exhibit);
-                    let object_hit=if free && editing {visible_object_hit(&exhibits,show_exhibit,&world,eye,forward,window_min,tiles)}else{None};
-                    let selected=if free && editing && object_hit.is_none() {picking::pick_window(&world,eye*TERRAIN_SCALE,forward,PICK_REACH,window_min,tiles)}else{None};
+                    let reach = if player.is_some() { WALK_REACH_M } else { FLY_REACH_M };
+                    let object_hit=if free && editing {visible_object_hit(&exhibits,show_exhibit,&world,eye,forward,window_min,tiles,reach)}else{None};
+                    let selected=if free && editing && object_hit.is_none() {picking::pick_window(&world,eye*TERRAIN_SCALE,forward,reach*TERRAIN_SCALE,window_min,tiles)}else{None};
                     let selection=selected.map_or([-1.0,-1.0,-1.0,0.0],|h|{
                         let p=brush_origin(&h,brush,snap,aligned,false).unwrap_or(h.cell);
                         [p[0] as f32,p[1] as f32,p[2] as f32,(1u32<<brush) as f32]
@@ -561,7 +617,7 @@ async fn run() {
                     queue.submit(Some(encoder.finish()));frame.present();frames+=1;
                     if report.elapsed().as_secs_f32()>=1.0 {
                         let fps=frames as f32/report.elapsed().as_secs_f32();
-                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.4} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} {} ({}^3) | detail {} | shadow {}m | AO {} | edit {edit_bytes} B | speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/TERRAIN_SCALE,if aligned {"Aligned".to_string()}else{format!("Snap {:.4} m",(1u32<<snap.min(brush)) as f32/TERRAIN_SCALE)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if uploading.is_some(){"Uploading"}else if integrating.is_some(){"Integrating"}else if pending.is_some(){"Generating"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,names[active_exhibit],edges[active_exhibit],detail_names[detail],shadow_ranges[shadow_level],ao_counts[ao_level],if handoff{held_counts.0}else{pool.active()},if handoff{held_counts.1}else{pool.uniform()},if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
+                        window.set_title(&format!("GigaVox | {fps:.1} FPS | {}x{} | {} | material {material} ({}) | brush {:.4} m | {} | region ({}, {}) | view {tiles}x{tiles} ({} m; target {requested_tiles}) | stream {} | nodes {nodes} | object {} {} ({}^3) | detail {} | shadow {}m | AO {} | edit {edit_bytes} B | flight speed {speed:.1} | {} bricks ({} uniform) | {} | {} | {:.0}s",config.width,config.height,if player.is_some() {"Walk"} else if free {"Fly"} else {"Orbit"},materials.get(material).map_or("Unknown",|d|d.name.as_str()),(1u32<<brush) as f32/TERRAIN_SCALE,if aligned {"Aligned".to_string()}else{format!("Snap {:.4} m",(1u32<<snap.min(brush)) as f32/TERRAIN_SCALE)},(eye.x.floor() as i64).div_euclid(128),(eye.z.floor() as i64).div_euclid(128),tiles*128,if uploading.is_some(){"Uploading"}else if integrating.is_some(){"Integrating"}else if pending.is_some(){"Generating"}else if streaming{"Ready"}else{"Off"},active_exhibit+1,names[active_exhibit],edges[active_exhibit],detail_names[detail],shadow_ranges[shadow_level],ao_counts[ao_level],if handoff{held_counts.0}else{pool.active()},if handoff{held_counts.1}else{pool.uniform()},if vsync {"VSync"}else{"Uncapped"},if reference {"Cell DDA"}else{"Sparse DDA"},start.elapsed().as_secs_f32()));
                         frames=0;report=Instant::now();
                     }
                 },
@@ -580,10 +636,10 @@ fn sun_direction(azimuth:f32,elevation:f32)->Vec3{
     let a=azimuth.to_radians();let e=elevation.to_radians();
     Vec3::new(e.cos()*a.cos(),e.sin(),e.cos()*a.sin())
 }
-fn visible_object_hit(objects:&[VoxelObject],enabled:bool,world:&World,eye:Vec3,dir:Vec3,min:[i64;2],tiles:i64)->Option<(usize,ObjectHit)>{
+fn visible_object_hit(objects:&[VoxelObject],enabled:bool,world:&World,eye:Vec3,dir:Vec3,min:[i64;2],tiles:i64,reach:f32)->Option<(usize,ObjectHit)>{
     if !enabled{return None;}
-    let (index,hit)=objects.iter().enumerate().filter_map(|(i,obj)|obj.raycast(eye.as_dvec3(),dir.as_dvec3(),512.0).map(|h|(i,h))).min_by(|a,b|a.1.distance_m.total_cmp(&b.1.distance_m))?;
-    if let Some(terrain)=picking::pick_window(world,eye*TERRAIN_SCALE,dir,PICK_REACH,min,tiles){
+    let (index,hit)=objects.iter().enumerate().filter_map(|(i,obj)|obj.raycast(eye.as_dvec3(),dir.as_dvec3(),f64::from(reach)).map(|h|(i,h))).min_by(|a,b|a.1.distance_m.total_cmp(&b.1.distance_m))?;
+    if let Some(terrain)=picking::pick_window(world,eye*TERRAIN_SCALE,dir,reach*TERRAIN_SCALE,min,tiles){
         let mut near=0.0f64;
         for a in 0..3{
             let d=f64::from(dir[a]);
@@ -630,6 +686,20 @@ fn release(window:&winit::window::Window) { let _=window.set_cursor_grab(CursorG
 #[cfg(test)]
 mod brush_tests {
     use super::*;
+    #[test]
+    fn can_enter_walking_mode_at_the_detail_plot() {
+        let mut world = World::default();
+        generate_region(&mut world, -1, -1);
+        let terrain = Terrain { world: &world, window: [-1, -1], tiles: 4 };
+        let mut player = Player::from_eye(detail_plot_eye().as_dvec3(), &terrain).unwrap();
+        for _ in 0..10 {
+            player.advance(&terrain, DVec3::ZERO, 0.1);
+        }
+        let settled = player.eye();
+        player.advance(&terrain, DVec3::ZERO, 0.1);
+        assert_eq!(player.eye(), settled);
+        assert!((settled.y - f64::from(detail_plot_eye().y)).abs() < 1.0);
+    }
     #[test] fn closest_object_and_terrain_occlusion(){
         let mut world=World::default();
         let a=micro_demo::crystal(2,DVec3::new(2.0,0.0,0.0),32);
@@ -637,12 +707,12 @@ mod brush_tests {
         let origin=Vec3::new(-2.0,0.05,0.25);
         let direction=Vec3::X;
         let objects=[a,b];
-        let (i,hit)=visible_object_hit(&objects,true,&world,origin,direction,[-1,-1],4).unwrap();
+        let (i,hit)=visible_object_hit(&objects,true,&world,origin,direction,[-1,-1],4,FLY_REACH_M).unwrap();
         assert_eq!(i,1);
         assert!(hit.distance_m<3.0);
         world.fill_box([-16,0,0],[-12,4,8],3);
-        assert!(visible_object_hit(&objects,true,&world,origin,direction,[-1,-1],4).is_none());
-        assert!(visible_object_hit(&objects,false,&World::default(),origin,direction,[-1,-1],4).is_none());
+        assert!(visible_object_hit(&objects,true,&world,origin,direction,[-1,-1],4,FLY_REACH_M).is_none());
+        assert!(visible_object_hit(&objects,false,&World::default(),origin,direction,[-1,-1],4,FLY_REACH_M).is_none());
     }
     #[test] fn sun_direction_is_normalized_and_above_horizon(){
         for azimuth in [0.0,35.0,90.0,180.0,315.0]{for elevation in [15.0,35.0,55.0,75.0]{

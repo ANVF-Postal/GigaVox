@@ -26,10 +26,11 @@ cargo run --release --bin viewer
 ## Viewer controls
 | Control | Action |
 |---|---|
-| Tab | Toggle free flight |
+| Tab | Switch between orbit and free flight |
 | F1 | Visit the terrain detail plot |
-| WASD, Q/E | Move, descend/ascend |
-| Shift, scroll | Boost, adjust speed |
+| P | Toggle walking from free flight |
+| WASD, Q/E | Move, descend/ascend in flight |
+| Shift, scroll | Sprint or boost, adjust flight speed |
 | 1–5 | Select material (5 = luminous) |
 | Left/right click | Remove/place |
 | Z/X | Smaller/larger brush (0.0625–8 m) |
@@ -44,7 +45,7 @@ cargo run --release --bin viewer
 | H | Cycle sun shadow reach (off/64/256/1024 m) |
 | J | Cycle ambient occlusion ray count (0/2/4/8) |
 | K/L | Rotate sun azimuth / cycle elevation |
-| Space | Pause orbit |
+| Space | Jump while walking, or pause orbit |
 | Esc | Release mouse or exit |
 
 The title displays region, streaming status, edit bytes and other diagnostics. Streaming maintains a moving window of 128 m regions, adjustable from 2 to 16 regions per axis (256–2048 m width). Accepted edits are replayed when returning during the same running session; not saved to disk. Region swaps can hitch. The experimental `GIGAVOX_TIGHT_ARENA` environment variable removes initial arena headroom for growth testing.
@@ -70,5 +71,11 @@ World Foundation I: incoming terrain is integrated into the existing GPU node ar
 Run `cargo run --locked --release --bin viewer` and press F1 to fly to the plot near world origin. The central 8 × 8 m uses 6.25 cm terrain samples. A 25 cm band extends to 32 × 32 m, followed by a 50 cm band out to 64 × 64 m. Beyond the plot, generated terrain uses the original 1 m samples. Fly close to the ground and out across a band to compare the slopes and silhouettes. The bands are fixed in world space for this test.
 
 Use Z to select a 0.0625 m brush and try carving or placing across the x=0 or z=0 tile boundary. Fly far enough to unload the plot, then use F1 to return with streaming enabled. After streaming reports Ready, check both the placement and the carved space. Edits are retained during the session. The test uses the existing free-flight camera, terrain grid, and streaming path.
+
+### Walking mode
+
+Press F1, then P once the terrain is ready. The collision capsule is 2 m from soles to top, the height of two original 1 m blocks. The eye is at 1.7 m. Walk with WASD, sprint with Shift, and jump with Space. The player automatically steps up ledges up to 25 cm. To feel the scale, try walking over four 6.25 cm voxels stacked as a step, then compare that with a 1 m wall. Press P again to resume flying from the same position.
+
+Walking uses a 6 m editing reach and prevents placing a block inside the capsule. Collision covers terrain, including edits, while the separate microvoxel exhibits remain pass-through. Walking pauses during the terrain snapshot handoff and stays within the loaded region.
 
 World Foundation II: terrain integration/encoding now runs on a worker while the old GPU snapshot stays visible. Incoming data uploads in batches of at most 4 MiB/64 writes per redraw, then the new node/page buffers publish together. This retains a second GPU arena/page pair and copies the active node prefix on GPU each transition. Editing is temporarily paused during Integrating/Uploading (not Generating); F4 completes an in-flight handoff then stops. Console reports worker phase timings, GPU copy bytes and maximum upload batch CPU time. No visual or LOD changes; performance validation pending.

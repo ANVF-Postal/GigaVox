@@ -118,6 +118,45 @@ impl World {
     pub fn leaf_level(&self,p:Position)->u32 {
         self.bricks.get(&root(p)).map_or(ROOT_LEVEL,|n|n.leaf_level(p,ROOT_LEVEL))
     }
+    /// Test a shape against solid leaves. The predicate must also accept any
+    /// ancestor cube of an intersecting leaf so empty branches can be pruned.
+    pub fn intersects_solid(
+        &self,
+        bounds: volume::Bounds,
+        intersects_cube: impl Fn(Position, i64) -> bool,
+    ) -> bool {
+        fn visit(node: &Node, origin: Position, edge: i64, intersects: &impl Fn(Position, i64) -> bool) -> bool {
+            if matches!(node, Node::Leaf(AIR)) || !intersects(origin, edge) {
+                return false;
+            }
+            match node {
+                Node::Leaf(_) => true,
+                Node::Branch(children) => {
+                    let half = edge / 2;
+                    children.iter().enumerate().any(|(i, child)| {
+                        let corner = std::array::from_fn(|axis| origin[axis] + ((i >> axis) & 1) as i64 * half);
+                        visit(child, corner, half, intersects)
+                    })
+                }
+            }
+        }
+
+        let lo = root(bounds.lo());
+        let hi = root(bounds.hi().map(|v| v - 1));
+        for z in lo[2]..=hi[2] {
+            for y in lo[1]..=hi[1] {
+                for x in lo[0]..=hi[0] {
+                    let key = [x, y, z];
+                    if let Some(node) = self.bricks.get(&key) {
+                        if visit(node, key.map(|v| v * EDGE as i64), EDGE as i64, &intersects_cube) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
     pub fn node_count(&self)->usize {self.bricks.values().map(Node::nodes).sum()}
     /// Encode a sparse root into a shared GPU arena. Leaf high bit, branch index+1.
     pub fn encode_root(&self,b:Position,arena:&mut Vec<u32>)->u32 {

@@ -140,3 +140,7 @@ Cloud validation: all 45 tests passed, including the terrain detail and signed-b
 ## World Detail I — 6.25 cm terrain core
 
 Generator version 4 adds an 8 × 8 m core at 6.25 cm pitch. The 25 cm, 50 cm, and 1 m bands retain their physical dimensions. The signed terrain lattice uses 16 samples per metre and the adaptive octree gains two levels, keeping roots 8 m wide and streaming tiles 128 m wide. Picking, brush sizes, GPU traversal and edit replay use the finer lattice. No persisted terrain format exists to migrate. F1 starts inside the core. GPU visual comparison and timing remain pending.
+
+## First-person walking
+
+Added a 2 m tall, 0.7 m wide upright capsule with a 1.7 m eye height, fixed 120 Hz movement, gravity, jumping and 25 cm automatic step-up. Axis sweeps visit authoritative solid octree leaves and use the capsule radius for wall, ceiling and floor contacts. P toggles between walking and free flight. Walking limits edits to 6 m, prevents self-intersecting placements and pauses while the render and terrain snapshots are being handed off. The separate microvoxel exhibits have no player collision. GPU playtesting remains pending.
