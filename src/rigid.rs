@@ -131,6 +131,18 @@ pub struct Body {
 
 impl Body {
     pub fn from_leaves(leaves: &[Leaf], id: u64) -> Option<(Self, MicroTree)> {
+        Self::from_colored_leaves(leaves, id, crate::terrain_color::sample)
+    }
+
+    /// Capture appearance in the source frame, separately from the material IDs.
+    pub fn from_colored_leaves(
+        leaves: &[Leaf],
+        id: u64,
+        source_color: impl Fn(crate::Position, crate::Material) -> [u8; 3],
+    ) -> Option<(Self, MicroTree)> {
+        if leaves.is_empty() {
+            return None;
+        }
         let min = std::array::from_fn(|a| leaves.iter().map(|l| l.lo[a]).min().unwrap());
         let max: [i64; 3] =
             std::array::from_fn(|a| leaves.iter().map(|l| l.hi()[a]).max().unwrap());
@@ -181,20 +193,29 @@ impl Body {
             .map(|p| p.distance_squared(centre))
             .fold(0.01, f64::max);
         let origin = DVec3::from_array(min.map(|v| v as f64)) / PITCH;
-        let mesh = MicroTree::build_region(render_edge, extent, |p| {
-            match volume.sample(p.map(|v| v as i64)).unwrap_or(0) {
-                0 => 0,
-                1 => 0xff286b35,
-                2 => 0xff355276,
-                4 => 0xff24518d,
-                5 => 0xff52cfff,
-                6 => 0xff245831,
-                7 => 0xff337442,
-                _ => 0xff807973,
+        let color_budget = desc.bounds.sample_count().ok()?.checked_mul(4)?;
+        let mut object = VoxelObject::new(
+            id,
+            Pose::new(origin, DQuat::IDENTITY).ok()?,
+            volume,
+            color_budget,
+        )
+        .ok()?;
+        object.attributes_mut().enable_color().ok()?;
+        let colors = object.attributes_mut().color_mut().unwrap();
+        for leaf in leaves {
+            let lo = std::array::from_fn(|axis| leaf.lo[axis] - min[axis]);
+            let bounds = Bounds::new(lo, lo.map(|v| v + leaf.edge)).unwrap();
+            for local in bounds.positions() {
+                let world = std::array::from_fn(|axis| local[axis] + min[axis]);
+                let [r, g, b] = source_color(world, leaf.material);
+                colors.set(local, [r, g, b, 255]).ok()?;
             }
+        }
+        let colors = object.attributes().color().unwrap();
+        let mesh = MicroTree::build_region(render_edge, extent, |p| {
+            u32::from_le_bytes(colors.get(p.map(|v| v as i64)).unwrap_or([0; 4]))
         });
-        let object =
-            VoxelObject::new(id, Pose::new(origin, DQuat::IDENTITY).unwrap(), volume, 0).unwrap();
         let contacts = ContactBounds::build(&mut samples, 0);
         let body = Self {
             contacts,
@@ -357,6 +378,53 @@ impl Body {
 mod tests {
     use super::*;
     use crate::detachment::disconnected;
+
+    #[test]
+    fn detached_material_and_color_are_independent() {
+        let leaf = Leaf {
+            lo: [-20, 16, -12],
+            edge: 4,
+            material: 3,
+        };
+        let (mut body, mesh) = Body::from_leaves(&[leaf], 100).unwrap();
+        let mut different = false;
+        let first = mesh.sample([0; 3], 1).unwrap().0;
+        for local in Bounds::new([0; 3], [4; 3]).unwrap().positions() {
+            let world = std::array::from_fn(|a| leaf.lo[a] + local[a]);
+            let [r, g, b] = crate::terrain_color::sample(world, leaf.material);
+            let rgba = [r, g, b, 255];
+            let packed = mesh.sample(local, 1).unwrap().0;
+            assert_eq!(packed, u32::from_le_bytes(rgba));
+            assert_eq!(
+                body.object.attributes().color().unwrap().get(local),
+                Some(rgba)
+            );
+            different |= packed != first;
+        }
+        assert!(different);
+        let moved = Pose::new(DVec3::new(8., 2., 3.), DQuat::from_rotation_x(1.)).unwrap();
+        body.object.set_pose(moved);
+        assert_eq!(
+            body.object.attributes().color().unwrap().get([0; 3]),
+            Some(first.to_le_bytes())
+        );
+
+        let leaves = [Leaf {
+            material: 1,
+            ..leaf
+        }];
+        let (body, mesh) = Body::from_colored_leaves(&leaves, 101, |cell, _| {
+            if cell[0] == leaf.lo[0] {
+                [255, 138, 25]
+            } else {
+                [255, 212, 58]
+            }
+        })
+        .unwrap();
+        assert_eq!(body.object.volume().sample([0; 3]), Some(1));
+        assert_eq!(body.object.volume().sample([1, 0, 0]), Some(1));
+        assert_ne!(mesh.sample([0; 3], 1), mesh.sample([1, 0, 0], 1));
+    }
 
     #[test]
     fn built_span_detaches_only_when_last_support_is_cut() {

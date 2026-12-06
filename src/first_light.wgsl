@@ -153,13 +153,6 @@ fn terrain_span(p: vec3<i32>, camera: vec3<i32>) -> i32 {
     return 1;
 }
 
-fn stone_grain(cell: vec3<i32>) -> f32 {
-    let q = vec3<u32>(cell);
-    var h = q.x*1597334677u ^ q.y*3812015801u ^ q.z*2798796415u;
-    h = (h ^ (h >> 15u)) * 2246822519u;
-    return f32(h >> 24u) / 255.0;
-}
-
 fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)->SurfaceHit{
     let offset=vec3<f32>(cam.eye.w,0.0,cam.forward.w);
     let n=i32(cam.right.w)*16;
@@ -229,19 +222,8 @@ fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)
         }
         let m=sampled.x;
         if m != 0u {
-            var color = vec3<f32>(0.36,0.27,0.18);
-            if m==1u {color=vec3<f32>(0.19,0.43,0.12);}
-            if m==3u {
-                let cell = p - vec3<i32>(offset);
-                let grain = stone_grain(cell);
-                let strata = sin(f32(cell.y)*0.48 + sin(f32(cell.x)*0.09) + cos(f32(cell.z)*0.08));
-                let mineral = 0.5*grain + 0.3*stone_grain(vec3<i32>(floor(vec3<f32>(cell)/4.0))) + 0.2*(0.5+0.5*strata);
-                color = mix(vec3<f32>(0.27,0.29,0.32),vec3<f32>(0.70,0.66,0.56),mineral);
-            }
-            if m==4u {color=vec3<f32>(0.65,0.29,0.09);}
-            if m==5u {color=cam.lamp_color.xyz;}
-            if m==6u {color=vec3<f32>(0.085,0.28,0.17);}
-            if m==7u {color=vec3<f32>(0.20,0.40,0.20);}
+            var color = terrain_color(p - vec3<i32>(offset), m);
+            if m==5u {color=floor(cam.lamp_color.xyz*255.0+0.5)/255.0;}
             let emission=select(vec3<f32>(0.0),cam.lamp.xyz,m==5u);
             if primary && cam.selection.w > 0.5 && all(p >= vec3<i32>(cam.selection.xyz+offset)) && all(p < vec3<i32>(cam.selection.xyz+offset)+vec3<i32>(i32(cam.selection.w))) {
                 color = mix(color,vec3<f32>(1.0,0.85,0.2),0.45);

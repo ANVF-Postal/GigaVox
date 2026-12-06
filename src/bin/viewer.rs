@@ -31,8 +31,8 @@ const CAMERA_BYTES:u64=(CAMERA_VECTORS*16) as u64;
 
 fn terrain_shader() -> String {
     format!(
-        "const ROOT_EDGE: i32 = {};\nconst ROOT_LEVEL: u32 = {}u;\n{}",
-        gigavox::EDGE, gigavox::ROOT_LEVEL, include_str!("../first_light.wgsl")
+        "const ROOT_EDGE: i32 = {};\nconst ROOT_LEVEL: u32 = {}u;\n{}\n{}",
+        gigavox::EDGE, gigavox::ROOT_LEVEL, gigavox::terrain_color::shader_source(), include_str!("../first_light.wgsl")
     )
 }
 

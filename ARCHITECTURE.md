@@ -122,3 +122,7 @@ Resident window spans sixteen independently generated 128 m horizontal terrain t
 
 ## Beyond the Horizon II
 A 512×512 m resident window shifts in 128 m steps in free flight. Global signed CPU roots map into a movable rectangular GPU page table; offset passed in camera eye.w/forward.w. Worker generates incoming tiles only; main thread merges a snapshot of overlapping roots and replays clipped per-tile edit commands for incoming tiles. Packed GPU cache rebuilt at window transition; ordinary edits remain incremental. Session journal retains accepted edits including air, but no disk persistence or bounded journal yet. This is a correctness-first streaming baseline, not a fully asynchronous render cache.
+
+### Material identity and voxel appearance
+
+A material ID refers to a shared definition. A voxel's appearance may come from procedural generation or a color channel on the same lattice. Detachment samples appearance in the source coordinate frame and stores it on the moving voxel, while copying the material ID independently. The render cache derives from that color channel. Future acoustic absorption and reflection can belong to the shared material definition.

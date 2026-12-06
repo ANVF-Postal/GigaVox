@@ -18,6 +18,12 @@ Press **I** to visit the ledge. The spring feeds an 8 m simulation volume using 
 
 Any cut can detach a face-connected piece of terrain once its last path to bedrock is gone. For the limestone arch, clear its contacts with the banks as well as the rock under its feet. Chips, trunks, and large stone sections use the same extraction path. The viewer supports 64 live pieces, a maximum span of 16 m per piece, and a shared 32 MiB body mesh budget. A cut that would exceed capacity is rolled back. Parts that reach the loaded terrain boundary are treated as supported until their connections can be checked. Moving bodies contact solid terrain. Body stacking, walking on bodies, cutting bodies and water coupling are future work. Terrain brush edits save to `spring-ravine.save`. Body poses and automatic terrain extraction are session-local, so on reload the viewer checks saved cuts and recreates disconnected pieces at their original positions. Water starts flowing from the spring on each launch. Older sections below describe earlier experiments.
 
+### Start a fresh world
+
+Close the viewer, then rename `spring-ravine.save` in the directory where you launched it. For example, in PowerShell use `Rename-Item spring-ravine.save spring-ravine.backup.save`. Launch the viewer again to generate a fresh ravine. To keep multiple worlds, set `GIGAVOX_SAVE` to a different filename before launch.
+
+Detached pieces keep their original per-voxel colors as they move. Terrain generates its color from a palette and position. Each moving voxel stores its color separately from its material ID.
+
 ## Windows setup
 Install Git, Rust via rustup (stable MSVC toolchain), and Visual Studio Build Tools with Desktop development with C++ and Windows SDK. VS Code with rust-analyzer is optional.
 

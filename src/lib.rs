@@ -7,6 +7,7 @@ pub mod changes;
 pub mod attributes;
 pub mod objects;
 pub mod terrain;
+pub mod terrain_color;
 pub mod micro_demo;
 pub mod micro_tree;
 pub mod artistry;
