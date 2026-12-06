@@ -166,3 +166,7 @@ Generator 6 replaces the default clearing with a bounded, fine-pitch riverbed, l
 ## Spring Ravine rigid bodies
 
 The terrain brush now converts supported-size disconnected shapes into local voxel bodies. Terrain extraction and GPU updates commit together. A 120 Hz solver integrates translation and angular velocity, samples terrain contacts along the proposed motion, and damps resting contacts. Middle click acquires a visible body within 6 m. A damped spring pulls the selected point toward the aim, and a second click launches the body. The current body limit is eight pieces, each at most 64 voxels across its longest dimension. Body motion and extraction last for the session. Terrain edits save using the existing journal.
+
+### Spring Ravine landing fix
+
+Collision probes now skip groups of body samples whose bounds are clear of terrain. At impact, the solver applies friction and uses the remaining step to move along unblocked axes. Body simulation runs at most four fixed steps per redraw to bound catch-up work. The thrown-crown regression checks that a generated tree keeps moving past first ground contact without its collision samples entering solid terrain.

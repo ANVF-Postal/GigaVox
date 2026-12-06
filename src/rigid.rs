@@ -14,11 +14,113 @@ pub const WORDS: usize = 2 + EDGE.pow(3) + 16 * (1 + 8 + 64 + 512);
 pub const STEP: f64 = 1.0 / 120.0;
 const PITCH: f64 = SUBUNITS as f64;
 
+// A local hierarchy avoids scanning the entire crown for every impact probe.
+struct ContactBounds {
+    centre: DVec3,
+    half: DVec3,
+    points: std::ops::Range<usize>,
+    children: Option<Box<[ContactBounds; 2]>>,
+}
+
+impl ContactBounds {
+    fn build(points: &mut [DVec3], start: usize) -> Self {
+        let min = points
+            .iter()
+            .copied()
+            .fold(DVec3::splat(f64::INFINITY), DVec3::min);
+        let max = points
+            .iter()
+            .copied()
+            .fold(DVec3::splat(f64::NEG_INFINITY), DVec3::max);
+        let half = (max - min) * 0.5;
+        let range = start..start + points.len();
+        let children = if points.len() > 24 {
+            let axis = (0..3).max_by(|&a, &b| half[a].total_cmp(&half[b])).unwrap();
+            let mid = points.len() / 2;
+            points.select_nth_unstable_by(mid, |a, b| a[axis].total_cmp(&b[axis]));
+            let (left, right) = points.split_at_mut(mid);
+            Some(Box::new([
+                Self::build(left, start),
+                Self::build(right, start + mid),
+            ]))
+        } else {
+            None
+        };
+        Self {
+            centre: (min + max) * 0.5,
+            half,
+            points: range,
+            children,
+        }
+    }
+
+    fn hit(&self, world: &World, transform: &ContactPose, points: &[DVec3]) -> Option<DVec3> {
+        let centre = transform.point(self.centre);
+        let ext = transform.abs_x * self.half.x
+            + transform.abs_y * self.half.y
+            + transform.abs_z * self.half.z;
+        let lo = ((centre - ext) * PITCH - DVec3::splat(1e-9))
+            .floor()
+            .as_i64vec3()
+            .to_array();
+        let hi = ((centre + ext) * PITCH + DVec3::splat(1e-9))
+            .floor()
+            .as_i64vec3()
+            .to_array()
+            .map(|v| v + 1);
+        if lo[1] >= 0
+            && !world.intersects_solid(Bounds::new(lo, hi).unwrap(), |p, e| {
+                (0..3).all(|a| p[a] < hi[a] && p[a] + e > lo[a])
+            })
+        {
+            return None;
+        }
+        if let Some(children) = &self.children {
+            return children
+                .iter()
+                .find_map(|child| child.hit(world, transform, points));
+        }
+        points[self.points.clone()]
+            .iter()
+            .copied()
+            .find(|&p| solid(world, transform.point(p)))
+    }
+}
+
+struct ContactPose {
+    pose: Pose,
+    abs_x: DVec3,
+    abs_y: DVec3,
+    abs_z: DVec3,
+}
+
+impl ContactPose {
+    fn new(pose: Pose) -> Self {
+        let rotation = pose.rotation();
+        Self {
+            pose,
+            abs_x: (rotation * DVec3::X).abs(),
+            abs_y: (rotation * DVec3::Y).abs(),
+            abs_z: (rotation * DVec3::Z).abs(),
+        }
+    }
+
+    fn point(&self, p: DVec3) -> DVec3 {
+        self.pose.point_to_world(p)
+    }
+}
+
+fn solid(world: &World, p: DVec3) -> bool {
+    let cell = (p * PITCH).floor().as_i64vec3().to_array();
+    cell[1] < 0 || world.get(cell) != 0
+}
+
 pub struct Body {
     pub object: VoxelObject,
     pub grabbed: Option<(DVec3, f64)>,
     centre: DVec3,
     samples: Vec<DVec3>,
+    contacts: ContactBounds,
     radius_squared: f64,
     velocity: DVec3,
     spin: DVec3,
@@ -89,7 +191,9 @@ impl Body {
         let origin = DVec3::from_array(min.map(|v| v as f64)) / PITCH;
         let object =
             VoxelObject::new(id, Pose::new(origin, DQuat::IDENTITY).unwrap(), volume, 0).unwrap();
+        let contacts = ContactBounds::build(&mut samples, 0);
         let body = Self {
+            contacts,
             object,
             centre,
             samples,
@@ -140,15 +244,9 @@ impl Body {
             )
             .unwrap()
         };
-        let solid = |p: DVec3| {
-            let cell = (p * PITCH).floor().as_i64vec3().to_array();
-            cell[1] < 0 || world.get(cell) != 0
-        };
-        let collision = |pose: Pose| {
-            self.samples
-                .iter()
-                .copied()
-                .find(|&p| solid(pose.point_to_world(p)))
+        let collision = |pose| {
+            self.contacts
+                .hit(world, &ContactPose::new(pose), &self.samples)
         };
         let mut clear = 0.;
         let travel =
@@ -170,7 +268,7 @@ impl Body {
             }
             return;
         };
-        for _ in 0..7 {
+        for _ in 0..5 {
             let mid = (clear + blocked) * 0.5;
             if let Some(sample) = collision(pose_at(mid)) {
                 blocked = mid;
@@ -188,7 +286,7 @@ impl Body {
         for a in 0..3 {
             let mut probe = before;
             probe[a] = after[a];
-            if solid(probe) {
+            if solid(world, probe) {
                 normal[a] = -displacement[a].signum();
             }
         }
@@ -204,8 +302,39 @@ impl Body {
         let inverse_inertia = 2.5 / self.radius_squared;
         let lever = arm.cross(normal);
         let impulse = (-speed).max(0.) * 1.15 / (1. + lever.length_squared() * inverse_inertia);
-        self.velocity = (self.velocity + normal * impulse) * 0.90;
-        self.spin = (self.spin + lever * impulse * inverse_inertia) * 0.86;
+        self.velocity += normal * impulse;
+        self.spin += lever * impulse * inverse_inertia;
+        let tangent = self.velocity - normal * self.velocity.dot(normal);
+        let friction = (impulse * 0.45).min(tangent.length());
+        self.velocity -= tangent.normalize_or_zero() * friction;
+        self.spin *= 0.93;
+
+        // Resolve the rest of the step along the surface. Retrying the full
+        // down-and-forward move at time zero would pin the body at first touch.
+        let mut slide = next;
+        let travel = self.velocity * STEP * (1. - clear);
+        for axis in [0, 2, 1] {
+            let mut delta = DVec3::ZERO;
+            delta[axis] = travel[axis];
+            if delta[axis].abs() < 1e-7 {
+                continue;
+            }
+            let probes = (delta[axis].abs() * PITCH * 2.).ceil() as u32;
+            let origin = slide.point_to_world(DVec3::ZERO);
+            for step in 1..=probes {
+                let candidate = Pose::new(
+                    origin + delta * (f64::from(step) / f64::from(probes)),
+                    next.rotation(),
+                )
+                .unwrap();
+                if collision(candidate).is_some() {
+                    self.velocity[axis] = 0.;
+                    break;
+                }
+                slide = candidate;
+            }
+        }
+        self.object.set_pose(slide);
         if self.velocity.length() < 0.25 && self.spin.length() < 0.4 && normal.y > 0.25 {
             self.quiet_contacts += 1;
             if self.quiet_contacts >= 60 {
@@ -255,6 +384,47 @@ mod tests {
                 .as_i64vec3()
                 .to_array()
         ) == 0));
+    }
+
+    #[test]
+    fn thrown_ravine_crown_continues_past_first_ground_contact() {
+        let mut ravine = World::default();
+        crate::ravine::generate(&mut ravine, 0, -1);
+        let tree_base = crate::ravine::top(96, -64);
+        let lo = [93, tree_base + 10, -67];
+        let hi = [99, tree_base + 18, -61];
+        ravine.fill_box(lo, hi, 0);
+        let pieces = disconnected(&ravine, lo, hi, [0, -1], 1);
+        let crown = pieces
+            .iter()
+            .find(|piece| piece.iter().any(|l| l.material == 6))
+            .unwrap();
+        let (mut body, _) = Body::from_leaves(crown, 100).unwrap();
+        let mut ground = World::default();
+        ground.fill_box([-512, 0, -512], [512, 8, 512], 3);
+        body.object
+            .set_pose(Pose::new(DVec3::new(0., 2., 0.), DQuat::from_rotation_z(0.42)).unwrap());
+        body.throw(DVec3::X);
+        let mut impact = None;
+        for step in 0..240 {
+            let vy = body.velocity.y;
+            body.tick(&ground, DVec3::ZERO, DVec3::X);
+            let pose = body.object.pose();
+            assert!(body
+                .samples
+                .iter()
+                .all(|p| !solid(&ground, pose.point_to_world(*p))));
+            if impact.is_none() && body.velocity.y > vy - 9.81 * STEP + 0.01 {
+                impact = Some((step, pose.point_to_world(body.centre)));
+            }
+        }
+        let (step, first) = impact.expect("the crown hit the slab");
+        assert!(step < 180);
+        let last = body.object.pose().point_to_world(body.centre);
+        assert!(
+            last.x > first.x + 0.25,
+            "first contact {first:?}, after landing {last:?}"
+        );
     }
 
     #[test]

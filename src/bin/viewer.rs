@@ -700,7 +700,8 @@ async fn run() {
                         if let Some(index) = held_body.take() { bodies[index].grabbed = None; }
                     }
                     if !handoff {
-                        physics_time += f64::from(dt);
+                        // Bound catch-up work so a slow frame cannot trigger more slow frames.
+                        physics_time = (physics_time + f64::from(dt)).min(4.0 * rigid::STEP);
                         while physics_time >= rigid::STEP {
                             for body in &mut bodies {
                                 let p = body.object.pose().point_to_world(DVec3::ZERO);
