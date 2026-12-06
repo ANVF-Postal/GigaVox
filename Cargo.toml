@@ -1,0 +1,16 @@
+[package]
+name = "gigavox"
+version = "0.0.1"
+edition = "2021"
+default-run = "gigavox"
+description = "Experimental sparse voxel engine foundation"
+
+[dependencies]
+wgpu = "=0.19.4"
+winit = "=0.29.15"
+pollster = "=0.3.0"
+bytemuck = "1.15"
+glam = "=0.27.0"
+
+[dev-dependencies]
+naga = { version = "=0.19.2", features = ["wgsl-in"] }
