@@ -105,6 +105,25 @@ pub fn disconnected_after_cuts(
     for (lo, hi) in cuts {
         neighbours(world, lo, hi, &mut |leaf| seeds.push(leaf));
     }
+    components(world, seeds, |leaf| {
+        column_grounded(world, leaf.lo)
+            || [0, 2].into_iter().zip(window).any(|(a, t)| {
+                leaf.lo[a] <= t * TILE_CELLS || leaf.hi()[a] >= (t + tiles) * TILE_CELLS
+            })
+    })
+}
+
+pub(crate) fn body_fragments(world: &World, lo: Position, hi: Position) -> Vec<Vec<Leaf>> {
+    let mut seeds = Vec::new();
+    neighbours(world, lo, hi, &mut |leaf| seeds.push(leaf));
+    components(world, seeds, |_| false)
+}
+
+fn components(
+    world: &World,
+    mut seeds: Vec<Leaf>,
+    supported: impl Fn(Leaf) -> bool,
+) -> Vec<Vec<Leaf>> {
     seeds.sort_unstable_by_key(|leaf| (leaf.lo[1], leaf.lo[0], leaf.lo[2]));
     seeds.dedup_by_key(|leaf| leaf.lo);
     let mut seen = HashSet::new();
@@ -118,11 +137,7 @@ pub fn disconnected_after_cuts(
         let mut component = Vec::new();
         let mut anchored = false;
         while let Some(leaf) = queue.pop_front() {
-            if column_grounded(world, leaf.lo)
-                || [0, 2].into_iter().zip(window).any(|(a, t)| {
-                    leaf.lo[a] <= t * TILE_CELLS || leaf.hi()[a] >= (t + tiles) * TILE_CELLS
-                })
-            {
+            if supported(leaf) {
                 anchored = true;
                 break;
             }

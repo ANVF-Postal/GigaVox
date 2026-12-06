@@ -54,6 +54,28 @@ impl ContactBounds {
         }
     }
 
+    fn first_overlap<T>(
+        &self,
+        relative: &ContactPose,
+        extent: DVec3,
+        samples: &[DVec3],
+        test: &impl Fn(DVec3) -> Option<T>,
+    ) -> Option<T> {
+        let centre = relative.point(self.centre);
+        let half = relative.abs_x * self.half.x
+            + relative.abs_y * self.half.y
+            + relative.abs_z * self.half.z;
+        if (centre + half).cmplt(DVec3::ZERO).any() || (centre - half).cmpge(extent).any() {
+            return None;
+        }
+        if let Some(children) = &self.children {
+            return children
+                .iter()
+                .find_map(|child| child.first_overlap(relative, extent, samples, test));
+        }
+        samples[self.points.clone()].iter().copied().find_map(test)
+    }
+
     fn hit(&self, world: &World, transform: &ContactPose, points: &[DVec3]) -> Option<DVec3> {
         let centre = transform.point(self.centre);
         let ext = transform.abs_x * self.half.x
@@ -121,6 +143,8 @@ pub struct Body {
     pub render_offset: usize,
     pub grabbed: Option<(DVec3, f64)>,
     centre: DVec3,
+    mass: f64,
+    local_leaves: Vec<Leaf>,
     samples: Vec<DVec3>,
     contacts: ContactBounds,
     radius_squared: f64,
@@ -217,7 +241,16 @@ impl Body {
             u32::from_le_bytes(colors.get(p.map(|v| v as i64)).unwrap_or([0; 4]))
         });
         let contacts = ContactBounds::build(&mut samples, 0);
+        let local_leaves = leaves
+            .iter()
+            .map(|leaf| Leaf {
+                lo: std::array::from_fn(|a| leaf.lo[a] - min[a]),
+                ..*leaf
+            })
+            .collect();
         let body = Self {
+            mass,
+            local_leaves,
             contacts,
             render_edge,
             render_offset: 0,
@@ -231,6 +264,94 @@ impl Body {
             quiet_contacts: 0,
         };
         Some((body, mesh))
+    }
+
+    /// Rebuild connected remnants in the parent's local grid before publishing any edit.
+    pub fn cut(
+        &self,
+        cut: Bounds,
+        first_id: u64,
+        capacity: usize,
+    ) -> Option<Vec<(Body, MicroTree)>> {
+        let mut local = World::default();
+        for leaf in &self.local_leaves {
+            local.fill_box(leaf.lo, leaf.hi(), leaf.material);
+        }
+        local.fill_box(cut.lo(), cut.hi(), 0);
+        let components = crate::detachment::body_fragments(&local, cut.lo(), cut.hi());
+        if components.len() > capacity {
+            return None;
+        }
+        let colors = self.object.attributes().color()?;
+        let pose = self.object.pose();
+        let mut result = Vec::with_capacity(components.len());
+        let mut nearest = None;
+        let mut best = f64::INFINITY;
+        for leaves in components {
+            let (mut child, mesh) =
+                Self::from_colored_leaves(&leaves, first_id + result.len() as u64, |p, _| {
+                    let [r, g, b, _] = colors.get(p).unwrap();
+                    [r, g, b]
+                })?;
+            let offset = child.object.pose().point_to_world(DVec3::ZERO);
+            child
+                .object
+                .set_pose(Pose::new(pose.point_to_world(offset), pose.rotation()).ok()?);
+            child.velocity = self.velocity
+                + self
+                    .spin
+                    .cross(pose.rotation() * (offset + child.centre - self.centre));
+            child.spin = self.spin;
+            if let Some((anchor, distance)) = self.grabbed {
+                for leaf in &leaves {
+                    let low = DVec3::from_array(leaf.lo.map(|v| v as f64)) / PITCH;
+                    let high = DVec3::from_array(leaf.hi().map(|v| v as f64)) / PITCH;
+                    let point = anchor.clamp(low + DVec3::splat(1e-7), high - DVec3::splat(1e-7));
+                    let d = point.distance_squared(anchor);
+                    if d < best {
+                        best = d;
+                        nearest = Some((result.len(), point - offset, distance));
+                    }
+                }
+            }
+            result.push((child, mesh));
+        }
+        if let Some((i, anchor, distance)) = nearest {
+            result[i].0.grabbed = Some((anchor, distance));
+        }
+        Some(result)
+    }
+
+    pub fn apply_water(&mut self, water: &crate::brook::Brook, dt: f64) {
+        let mut change = DVec3::ZERO;
+        let mut torque = DVec3::ZERO;
+        let pose = self.object.pose();
+        let bounds = self.object.world_bounds();
+        let lo = DVec3::from_array(crate::ravine::SPRING.map(|v| v as f64)) / PITCH;
+        let hi = lo + DVec3::splat((crate::brook::EDGE as i64 * crate::brook::CELL) as f64 / PITCH);
+        if bounds.min.cmpge(hi).any() || bounds.max.cmple(lo).any() {
+            return;
+        }
+        for leaf in &self.local_leaves {
+            let centre = (DVec3::from_array(leaf.lo.map(|v| v as f64))
+                + DVec3::splat(leaf.edge as f64 * 0.5))
+                / PITCH;
+            let (wet, flow) = water.water_at(pose.point_to_world(centre));
+            if wet == 0. {
+                continue;
+            }
+            let arm = pose.rotation() * (centre - self.centre);
+            let relative = flow - self.velocity - self.spin.cross(arm);
+            let impulse = (DVec3::Y * 9.81 + relative * 2.)
+                * (wet * dt * (leaf.edge as f64).powi(3) * (1000. / 2600.) / self.mass);
+            change += impulse;
+            torque += arm.cross(impulse);
+        }
+        if change.length_squared() > 1e-10 {
+            self.wake();
+            self.velocity += change;
+            self.spin += torque * (2.5 / self.radius_squared);
+        }
     }
 
     pub fn wake(&mut self) {
@@ -374,11 +495,213 @@ impl Body {
     }
 }
 
+// Probe actual occupied cells in the other body's local frame. Its bounding box
+// is only a broad phase, so a log can pass through an opening in a rock.
+fn pair_contact(a: &Body, pa: Pose, b: &Body, pb: Pose) -> Option<(DVec3, DVec3)> {
+    use crate::volume::ReadVolume;
+    let volume = b.object.volume();
+    let relative_pose = Pose::new(
+        pb.point_to_local(pa.point_to_world(DVec3::ZERO)),
+        pb.rotation().conjugate() * pa.rotation(),
+    )
+    .unwrap();
+    let extent = DVec3::from_array(volume.descriptor().bounds.hi().map(|n| n as f64)) / PITCH;
+    a.contacts.first_overlap(
+        &ContactPose::new(relative_pose),
+        extent,
+        &a.samples,
+        &|sample| {
+            let point = pa.point_to_world(sample);
+            let local = pb.point_to_local(point) * PITCH;
+            let cell = local.floor().as_i64vec3().to_array();
+            if volume.sample(cell).unwrap_or(0) == 0 {
+                return None;
+            }
+            let relative = pb.direction_to_local(
+                a.velocity + a.spin.cross(point - pa.point_to_world(a.centre))
+                    - b.velocity
+                    - b.spin.cross(point - pb.point_to_world(b.centre)),
+            );
+            let fraction = local - local.floor();
+            let mut best = f64::INFINITY;
+            let mut normal = DVec3::ZERO;
+            for axis in 0..3 {
+                for side in [-1, 1] {
+                    let mut adjacent = cell;
+                    adjacent[axis] += side;
+                    if volume.sample(adjacent).unwrap_or(0) != 0 {
+                        continue;
+                    }
+                    let depth = if side < 0 {
+                        fraction[axis]
+                    } else {
+                        1. - fraction[axis]
+                    };
+                    let approach = -relative[axis] * side as f64;
+                    if approach <= 1e-8 {
+                        continue;
+                    }
+                    let entry_time = depth / approach;
+                    if entry_time < best {
+                        best = entry_time;
+                        normal = DVec3::ZERO;
+                        normal[axis] = side as f64;
+                    }
+                }
+            }
+            best.is_finite().then_some((point, pb.rotation() * normal))
+        },
+    )
+}
+
+fn interpolate(a: Pose, b: Pose, t: f64) -> Pose {
+    Pose::new(
+        a.point_to_world(DVec3::ZERO)
+            .lerp(b.point_to_world(DVec3::ZERO), t),
+        a.rotation().slerp(b.rotation(), t),
+    )
+    .unwrap()
+}
+
+/// Resolve swept pairs after terrain integration. Contact impulses act at the
+/// sampled point and transfer both linear and angular momentum.
+pub fn collide(bodies: &mut [Body], previous: &[Pose]) {
+    for i in 0..bodies.len() {
+        let (left, right) = bodies.split_at_mut(i + 1);
+        let a = &mut left[i];
+        for (k, b) in right.iter_mut().enumerate() {
+            let j = i + 1 + k;
+            let pa = a.object.pose();
+            let pb = b.object.pose();
+            let old_a = previous[i];
+            let old_b = previous[j];
+            let ca = pa.point_to_world(a.centre);
+            let cb = pb.point_to_world(b.centre);
+            let travel = |old: Pose, new: Pose, body: &Body| {
+                old.point_to_world(DVec3::ZERO)
+                    .distance(new.point_to_world(DVec3::ZERO))
+                    + old.rotation().angle_between(new.rotation()).abs()
+                        * (body.radius_squared.sqrt() + body.centre.length())
+            };
+            let motion = travel(old_a, pa, a) + travel(old_b, pb, b);
+            if motion < 1e-9
+                || ca.distance(cb) > a.radius_squared.sqrt() + b.radius_squared.sqrt() + motion
+            {
+                continue;
+            }
+            let steps = (motion * PITCH * 2.).ceil().clamp(1., 64.) as usize;
+            for step in 1..=steps {
+                let t = step as f64 / steps as f64;
+                let at = interpolate(old_a, pa, t);
+                let bt = interpolate(old_b, pb, t);
+                let contact = pair_contact(a, at, b, bt)
+                    .or_else(|| pair_contact(b, bt, a, at).map(|(p, n)| (p, -n)));
+                let Some((point, n)) = contact else { continue };
+                let ra = point - at.point_to_world(a.centre);
+                let rb = point - bt.point_to_world(b.centre);
+                let closing = n.dot(a.velocity + a.spin.cross(ra) - b.velocity - b.spin.cross(rb));
+                if closing >= 0. {
+                    continue;
+                }
+                let ia = 2.5 / (a.mass * a.radius_squared);
+                let ib = 2.5 / (b.mass * b.radius_squared);
+                let impulse = n
+                    * (-1.15 * closing
+                        / (1. / a.mass
+                            + 1. / b.mass
+                            + ra.cross(n).length_squared() * ia
+                            + rb.cross(n).length_squared() * ib));
+                let clear = (step - 1) as f64 / steps as f64;
+                a.object.set_pose(interpolate(old_a, pa, clear));
+                b.object.set_pose(interpolate(old_b, pb, clear));
+                a.velocity += impulse / a.mass;
+                b.velocity -= impulse / b.mass;
+                a.spin += ra.cross(impulse) * ia;
+                b.spin -= rb.cross(impulse) * ib;
+                a.wake();
+                b.wake();
+                break;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::detachment::disconnected;
     use crate::volume::ReadVolume;
+
+    #[test]
+    fn second_cut_splits_a_rotated_held_body_without_losing_motion_or_color() {
+        let leaves: Vec<_> = (0..3)
+            .map(|i| Leaf {
+                lo: [i * 4, 0, 0],
+                edge: 4,
+                material: 4,
+            })
+            .collect();
+        let (mut log, _) =
+            Body::from_colored_leaves(&leaves, 100, |p, _| [42 + p[0] as u8, 91, 53]).unwrap();
+        let pose = Pose::new(DVec3::new(2., 4., -3.), DQuat::from_rotation_y(0.9)).unwrap();
+        log.object.set_pose(pose);
+        log.spin = DVec3::Z;
+        log.velocity = DVec3::X * 4.;
+        log.grabbed = Some((DVec3::new(0.62, 0.1, 0.1), 3.));
+        let notch = Bounds::new([4, 0, 0], [8, 3, 4]).unwrap();
+        let mut notched = log.cut(notch, 101, 2).unwrap();
+        assert_eq!(notched.len(), 1);
+        let log = notched.remove(0).0;
+        let cut = Bounds::new([4, 3, 0], [8, 4, 4]).unwrap();
+        assert!(log.cut(cut, 102, 1).is_none());
+        let parts = log.cut(cut, 102, 2).unwrap();
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts.iter().filter(|p| p.0.grabbed.is_some()).count(), 1);
+        for (b, mesh) in parts {
+            let base = pose.point_to_local(b.object.pose().point_to_world(DVec3::ZERO));
+            assert_eq!(b.grabbed.is_some(), base.x > 0.25);
+            assert_eq!(
+                mesh.sample([0; 3], 1).unwrap().0.to_le_bytes(),
+                [42 + (base.x * PITCH).round() as u8, 91, 53, 255]
+            );
+            assert_eq!(b.spin, log.spin);
+            let arm = pose.rotation() * (base + b.centre - log.centre);
+            assert!(b.velocity.distance(log.velocity + log.spin.cross(arm)) < 1e-8);
+        }
+    }
+
+    #[test]
+    fn thrown_piece_transfers_momentum_to_another_body() {
+        let leaf = Leaf {
+            lo: [0, 32, 0],
+            edge: 4,
+            material: 4,
+        };
+        let mut bodies = vec![
+            Body::from_leaves(&[leaf], 100).unwrap().0,
+            Body::from_leaves(
+                &[Leaf {
+                    lo: [9, 32, 0],
+                    ..leaf
+                }],
+                101,
+            )
+            .unwrap()
+            .0,
+        ];
+        bodies[0].velocity = DVec3::X * 9.;
+        let world = World::default();
+        for _ in 0..12 {
+            let poses: Vec<_> = bodies.iter().map(|b| b.object.pose()).collect();
+            for b in &mut bodies {
+                b.tick(&world, DVec3::ZERO, DVec3::X);
+            }
+            collide(&mut bodies, &poses);
+        }
+        assert!(bodies[1].velocity.x > 1.);
+        assert!(bodies[0].velocity.x < 8.);
+        assert!((bodies[0].velocity.x + bodies[1].velocity.x - 9.).abs() < 1e-6);
+    }
 
     #[test]
     fn detached_material_and_color_are_independent() {
@@ -518,6 +841,10 @@ mod tests {
         }
         let end = body.object.pose().point_to_world(body.centre);
         assert!(end.y < start.y - 0.02, "{start:?} -> {end:?}");
+        let pieces = body
+            .cut(Bounds::new([0, 0, 45], [128, 128, 46]).unwrap(), 101, 64)
+            .unwrap();
+        assert!(pieces.len() >= 2);
     }
 
     #[test]

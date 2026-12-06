@@ -62,9 +62,9 @@ fn initial_world(journal: &EditJournal) -> World {
     world
 }
 
-fn prepare_body(leaves:&[gigavox::detachment::Leaf], slot:usize, offset:usize, limit:usize) -> Option<(rigid::Body, MicroTree)> {
+fn prepare_body(leaves:&[gigavox::detachment::Leaf], id:u64, slot:usize, offset:usize, limit:usize) -> Option<(rigid::Body, MicroTree)> {
     if slot >= rigid::SLOTS { return None; }
-    let (mut body, mesh) = rigid::Body::from_leaves(leaves,100+slot as u64)?;
+    let (mut body, mesh) = rigid::Body::from_leaves(leaves,id)?;
     if mesh.words().len() > limit.saturating_sub(offset) { return None; }
     body.render_offset = offset;
     Some((body, mesh))
@@ -152,7 +152,9 @@ async fn run() {
     let grass_base = object_data.len();
     object_data.resize(grass_base + gigavox::meadow::FRAMES * grass_capacity, 0);
     let mut grass_dirty = true;
-    let mut body_end = object_data.len();
+    let body_base = object_data.len();
+    let mut body_end = body_base;
+    let mut body_meshes = Vec::new();
     let body_limit = (body_end + rigid::ARENA_WORDS).min(max_arena_words).min(1<<24);
     let mut bodies: Vec<rigid::Body> = Vec::new();
     let saved_cuts = saved_journal.iter()
@@ -160,7 +162,7 @@ async fn run() {
         .flat_map(|(_, edits)| edits.iter().filter_map(|&(lo,hi,material)| (material == 0).then_some((lo,hi))));
     let unsupported = gigavox::detachment::disconnected_after_cuts(&world,saved_cuts,window_min,tiles);
     for leaves in unsupported {
-        let Some((body, mesh)) = prepare_body(&leaves,bodies.len(),body_end,body_limit) else {
+        let Some((body, mesh)) = prepare_body(&leaves,100+bodies.len() as u64,bodies.len(),body_end,body_limit) else {
             eprintln!("A disconnected piece in the save exceeds the rigid-body capacity");
             continue;
         };
@@ -171,8 +173,10 @@ async fn run() {
         body_end += mesh.words().len();
         object_data.extend_from_slice(mesh.words());
         bodies.push(body);
+        body_meshes.push(mesh);
     }
     let mut held_body: Option<usize> = None;
+    let mut grip_target:Option<DVec3>=None;
     let mut physics_time = 0.0;
 
     assert!(object_data.len()<=max_arena_words && object_data.len()<=1<<24,"Object cache exceeds binding or exact offset limit");
@@ -248,7 +252,7 @@ async fn run() {
     let mut snap=0u32;
     let mut aligned=true;
     let can_uncap=caps.present_modes.contains(&wgpu::PresentMode::Immediate);
-    println!("Tab: orbit/free flight; P: walk/free flight; WASD: move; Space: jump or pause orbit; E/Q: fly up/down; Shift: move faster; wheel: flight speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; middle: grab/throw; F1: visit forest clearing; T: visit a cuttable pine; I: visit spring waterfall; Ctrl+S: save terrain; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; F12: toggle terrain LOD; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
+    println!("Tab: orbit/free flight; P: walk/free flight; WASD: move; Space: jump or pause orbit; E/Q: fly up/down; Shift: move faster; wheel: flight speed; 1-5: material; H: shadow range; J: AO samples; K: rotate sun; L: sun elevation; left/right: remove/place; middle: grab/throw; hold Alt: steady the grip while aiming a cut; F1: visit forest clearing; T: visit a cuttable pine; I: visit spring waterfall; Ctrl+S: save terrain; F2: toggle VSync (if supported); F3: toggle reference traversal; F4: toggle streaming; F5/F6: decrease/increase view distance; F7: visit selected exhibit; F8: rotate selected; F9: toggle all; F10: select next; F11: cycle object detail; F12: toggle terrain LOD; Z/X: brush size; C/V: snap size; G: aligned/flexible brush; Esc: release mouse or exit");
     events.run(move |event, target| {
         match event {
             Event::DeviceEvent {event:DeviceEvent::MouseMotion {delta:(dx,dy)},..} if captured => {
@@ -397,7 +401,35 @@ async fn run() {
                             held_body = Some(index);
                         }
                     }
-                    else if visible_hit(bodies.iter().map(|body| &body.object), &world, eye, direction(yaw,pitch), window_min, tiles, reach).is_some() {}
+                    else if let Some((index,hit)) = visible_hit(bodies.iter().map(|body| &body.object), &world, eye, direction(yaw,pitch), window_min, tiles, reach) {
+                        if button == MouseButton::Left {
+                            let pose=bodies[index].object.pose();
+                            let local_direction=pose.direction_to_local(direction(yaw,pitch).as_dvec3());
+                            let before=pose.point_to_local(hit.position)*f64::from(TERRAIN_SCALE)-local_direction*1e-6;
+                            let face=picking::Hit{cell:hit.cell,previous:Some(before.floor().as_i64vec3().to_array())};
+                            let lo=brush_origin(&face,brush,snap,aligned,false).unwrap();
+                            let cut=Bounds::new(lo,lo.map(|v|v+(1i64<<brush))).unwrap();
+                            let first_id=bodies.iter().map(|b|b.object.id()).max().unwrap().max(1000)+1;
+                            if let Some(parts)=bodies[index].cut(cut,first_id,rigid::SLOTS+1-bodies.len()) {
+                                let new_words:usize=parts.iter().map(|(_,m)|m.words().len()).sum();
+                                if body_end-body_meshes[index].words().len()+new_words<=body_limit {
+                                    bodies.remove(index);
+                                    body_meshes.remove(index);
+                                    for (body,mesh) in parts { bodies.push(body);body_meshes.push(mesh); }
+                                    // Pack surviving mesh ranges together so repeated carving reuses storage.
+                                    body_end=body_base;
+                                    for (body,mesh) in bodies.iter_mut().zip(&body_meshes) {
+                                        if body.render_offset != body_end {
+                                            queue.write_buffer(&object_buffer,(body_end*4) as u64,bytemuck::cast_slice(mesh.words()));
+                                            body.render_offset=body_end;
+                                        }
+                                        body_end+=mesh.words().len();
+                                    }
+                                    held_body=bodies.iter().position(|b|b.grabbed.is_some());
+                                } else {eprintln!("Body cut exceeds the mesh budget");}
+                            } else { eprintln!("Body cut exceeds the fragment budget"); }
+                        }
+                    }
                     else if detail!=0 && show_exhibit {println!("Switch F11 to Native detail or hide exhibits (F9) before editing");}
                     else if let Some((i,h))=visible_object_hit(&exhibits,show_exhibit,&world,eye,direction(yaw,pitch),window_min,tiles,reach){
                         if button==MouseButton::Left{
@@ -440,7 +472,7 @@ async fn run() {
                                     let components = gigavox::detachment::disconnected(&world, origin, hi, window_min, tiles);
                                     for leaves in components {
                                         let slot = bodies.len() + detached.len();
-                                        let Some((body, mesh)) = prepare_body(&leaves,slot,next_body_offset,body_limit) else {
+                                        let Some((body, mesh)) = prepare_body(&leaves,bodies.iter().map(|b|b.object.id()).max().unwrap_or(99)+1+detached.len() as u64,slot,next_body_offset,body_limit) else {
                                             body_capacity_exceeded = true;
                                             break;
                                         };
@@ -511,6 +543,7 @@ async fn run() {
                                         let offset = body.render_offset;
                                         queue.write_buffer(&object_buffer, (offset*4) as u64, bytemuck::cast_slice(mesh.words()));
                                         bodies.push(body);
+                                        body_meshes.push(mesh);
                                     }
                                     body_end = next_body_offset;
                                     let grass = gigavox::meadow::origin();
@@ -739,13 +772,21 @@ async fn run() {
                         // Bound catch-up work so a slow frame cannot trigger more slow frames.
                         physics_time = (physics_time + f64::from(dt)).min(4.0 * rigid::STEP);
                         while physics_time >= rigid::STEP {
+                            if keys.contains(&KeyCode::AltLeft) || keys.contains(&KeyCode::AltRight) {
+                                if let Some((_,distance))=held_body.and_then(|i|bodies[i].grabbed) {
+                                    grip_target.get_or_insert(eye.as_dvec3()+forward.as_dvec3()*distance);
+                                } else {grip_target=None;}
+                            } else {grip_target=None;}
+                            let previous:Vec<_>=bodies.iter().map(|b|b.object.pose()).collect();
                             for body in &mut bodies {
                                 let p = body.object.pose().point_to_world(DVec3::ZERO);
                                 let tile = [p.x,p.z].map(|v| (v.floor() as i64).div_euclid(128));
                                 if in_window(tile,window_min,tiles) || body.grabbed.is_some() {
-                                    body.tick(&world,eye.as_dvec3(),forward.as_dvec3());
+                                    let grip_eye=grip_target.zip(body.grabbed).map_or(eye.as_dvec3(),|(target,(_,distance))|target-forward.as_dvec3()*distance);
+                                    body.tick(&world,grip_eye,forward.as_dvec3());
                                 }
                             }
+                            rigid::collide(&mut bodies,&previous);
                             physics_time -= rigid::STEP;
                         }
                         if grass_visible && grass_dirty {
@@ -762,7 +803,9 @@ async fn run() {
                             }
                             water_clock += f64::from(dt);
                             while water_clock >= 0.1 {
+                                water.refresh_bodies(&bodies);
                                 water.tick();
+                                for body in &mut bodies {body.apply_water(&water,0.1);}
                                 water_clock -= 0.1;
                             }
                             if let Some(mesh) = water.take_mesh() {

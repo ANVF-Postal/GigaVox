@@ -174,3 +174,7 @@ Collision probes now skip groups of body samples whose bounds are clear of terra
 ### Large terrain detachment
 
 Cut searches follow face connections to bedrock without a leaf-count cutoff. The physics viewer packs render meshes into a shared arena and sizes each CPU volume to the piece it stores. A cut that would exceed the body capacity rolls back with the rest of the terrain transaction. Startup checks saved cut faces for pieces left floating in earlier versions. The limestone arch and a 21,504-voxel carved shelf are covered by regression tests.
+
+### Cutting and throwing fragments in Spring Ravine
+
+The terrain brush now carves moving solids in their local grid. Connected remnants keep their colors and inherit the parent's velocity at each new centre of mass. The grip follows the closest surviving voxel when a cut removes the original anchor. Mesh arena and fragment limits are checked before publishing the edit. Alt steadies the grab target while aiming. Swept contact samples exchange impulses between moving bodies. The brook refreshes moving obstacles at each fluid step and applies approximate buoyancy and drag using local cell fill and flux. Body cuts and poses remain session-local.
