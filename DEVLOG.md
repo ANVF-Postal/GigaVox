@@ -170,3 +170,7 @@ The terrain brush now converts supported-size disconnected shapes into local vox
 ### Spring Ravine landing fix
 
 Collision probes now skip groups of body samples whose bounds are clear of terrain. At impact, the solver applies friction and uses the remaining step to move along unblocked axes. Body simulation runs at most four fixed steps per redraw to bound catch-up work. The thrown-crown regression checks that a generated tree keeps moving past first ground contact without its collision samples entering solid terrain.
+
+### Large terrain detachment
+
+Cut searches follow face connections to bedrock without a leaf-count cutoff. The physics viewer packs render meshes into a shared arena and sizes each CPU volume to the piece it stores. A cut that would exceed the body capacity rolls back with the rest of the terrain transaction. Startup checks saved cut faces for pieces left floating in earlier versions. The limestone arch and a 21,504-voxel carved shelf are covered by regression tests.

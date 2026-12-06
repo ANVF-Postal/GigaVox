@@ -3,14 +3,14 @@ use crate::{
     detachment::Leaf,
     micro_tree::MicroTree,
     objects::{Pose, VoxelObject},
-    volume::{Bounds, DenseVolume, Descriptor, EditVolume, Frame, Pitch},
+    volume::{Bounds, DenseVolume, Descriptor, EditVolume, Frame, Pitch, ReadVolume},
     World, SUBUNITS,
 };
 use glam::{DQuat, DVec3};
 
-pub const SLOTS: usize = 8;
-pub const EDGE: usize = 64;
-pub const WORDS: usize = 2 + EDGE.pow(3) + 16 * (1 + 8 + 64 + 512);
+pub const SLOTS: usize = 64;
+pub const MAX_EDGE: usize = 256;
+pub const ARENA_WORDS: usize = 8 * 1024 * 1024;
 pub const STEP: f64 = 1.0 / 120.0;
 const PITCH: f64 = SUBUNITS as f64;
 
@@ -117,6 +117,8 @@ fn solid(world: &World, p: DVec3) -> bool {
 
 pub struct Body {
     pub object: VoxelObject,
+    pub render_edge: usize,
+    pub render_offset: usize,
     pub grabbed: Option<(DVec3, f64)>,
     centre: DVec3,
     samples: Vec<DVec3>,
@@ -132,16 +134,18 @@ impl Body {
         let min = std::array::from_fn(|a| leaves.iter().map(|l| l.lo[a]).min().unwrap());
         let max: [i64; 3] =
             std::array::from_fn(|a| leaves.iter().map(|l| l.hi()[a]).max().unwrap());
-        if (0..3).any(|a| max[a] - min[a] > EDGE as i64) {
+        if (0..3).any(|a| max[a] - min[a] > MAX_EDGE as i64) {
             return None;
         }
+        let dimensions = std::array::from_fn(|a| max[a] - min[a]);
+        let extent = dimensions.map(|n| n as usize);
+        let render_edge = extent.into_iter().max().unwrap().next_power_of_two().max(4);
         let desc = Descriptor {
-            bounds: Bounds::new([0; 3], [EDGE as i64; 3]).unwrap(),
+            bounds: Bounds::new([0; 3], dimensions).unwrap(),
             pitch: Pitch::new(SUBUNITS as u32).unwrap(),
             frame: Frame::Local(id),
         };
-        let mut volume = DenseVolume::new(desc, EDGE.pow(3) * 2).unwrap();
-        let mut colors = vec![0; EDGE.pow(3)];
+        let mut volume = DenseVolume::new(desc, extent.iter().product::<usize>() * 2).ok()?;
         let mut samples = Vec::new();
         let mut moment = DVec3::ZERO;
         let mut mass = 0.;
@@ -150,18 +154,6 @@ impl Body {
             let hi = lo.map(|v| v + l.edge);
             let bounds = Bounds::new(lo, hi).unwrap();
             volume.fill(bounds, l.material).unwrap();
-            let color = match l.material {
-                1 => 0xff286b35,
-                2 => 0xff355276,
-                4 => 0xff24518d,
-                5 => 0xff52cfff,
-                6 => 0xff245831,
-                7 => 0xff337442,
-                _ => 0xff807973,
-            };
-            for [x, y, z] in bounds.positions() {
-                colors[x as usize + EDGE * (y as usize + EDGE * z as usize)] = color;
-            }
             let base = DVec3::from_array(lo.map(|v| v as f64));
             let edge = l.edge as f64;
             let weight = edge.powi(3)
@@ -189,11 +181,25 @@ impl Body {
             .map(|p| p.distance_squared(centre))
             .fold(0.01, f64::max);
         let origin = DVec3::from_array(min.map(|v| v as f64)) / PITCH;
+        let mesh = MicroTree::build_region(render_edge, extent, |p| {
+            match volume.sample(p.map(|v| v as i64)).unwrap_or(0) {
+                0 => 0,
+                1 => 0xff286b35,
+                2 => 0xff355276,
+                4 => 0xff24518d,
+                5 => 0xff52cfff,
+                6 => 0xff245831,
+                7 => 0xff337442,
+                _ => 0xff807973,
+            }
+        });
         let object =
             VoxelObject::new(id, Pose::new(origin, DQuat::IDENTITY).unwrap(), volume, 0).unwrap();
         let contacts = ContactBounds::build(&mut samples, 0);
         let body = Self {
             contacts,
+            render_edge,
+            render_offset: 0,
             object,
             centre,
             samples,
@@ -203,7 +209,7 @@ impl Body {
             grabbed: None,
             quiet_contacts: 0,
         };
-        Some((body, MicroTree::build(EDGE, &colors)))
+        Some((body, mesh))
     }
 
     pub fn wake(&mut self) {
@@ -384,6 +390,65 @@ mod tests {
                 .as_i64vec3()
                 .to_array()
         ) == 0));
+    }
+
+    #[test]
+    fn detached_rock_shelf_keeps_all_fine_voxels_above_old_search_limit() {
+        let mut world = World::default();
+        world.fill_box([8, 0, 8], [12, 48, 12], 3);
+        for z in 8..40 {
+            for y in 48..54 {
+                for x in 8..120 {
+                    world.set([x, y, z], 2 + ((x + y + z) % 2) as u16);
+                }
+            }
+        }
+        let lo = [8, 44, 8];
+        let hi = [12, 48, 12];
+        world.fill_box(lo, hi, 0);
+        let pieces = disconnected(&world, lo, hi, [-1, -1], 2);
+        assert_eq!(pieces.len(), 1);
+        assert_eq!(pieces[0].len(), 112 * 32 * 6);
+        let (body, mesh) = Body::from_leaves(&pieces[0], 100).unwrap();
+        assert_eq!(body.render_edge, 128);
+        assert_eq!(body.object.volume().sample([111, 5, 31]), Some(3));
+        assert_ne!(mesh.sample([111, 5, 31], 1).unwrap().0, 0);
+        assert_eq!(mesh.sample([111, 6, 31], 1).unwrap().0, 0);
+    }
+
+    #[test]
+    fn severed_ravine_arch_converts_to_a_single_large_body() {
+        let mut world = World::default();
+        crate::ravine::generate(&mut world, 0, 0);
+        // Clear the side contacts where the natural banks rise beside the arch.
+        for (lo, hi) in [
+            ([71, 166, 11], [72, 256, 119]),
+            ([106, 166, 11], [107, 256, 119]),
+            ([72, 166, 11], [106, 256, 12]),
+            ([72, 166, 118], [106, 256, 119]),
+        ] {
+            world.fill_box(lo, hi, 0);
+        }
+        // Cut across the feet below the vault, leaving the upper arch intact.
+        let lo = [71, 158, 11];
+        let hi = [107, 166, 119];
+        world.fill_box(lo, hi, 0);
+        let pieces = disconnected(&world, lo, hi, [-1, -1], 4);
+        let arch = pieces
+            .iter()
+            .max_by_key(|piece| piece.len())
+            .expect("unsupported arch");
+        let (mut body, _) = Body::from_leaves(arch, 100).unwrap();
+        assert!(body.render_edge > 64);
+        for leaf in arch {
+            world.set_cell(leaf.lo, leaf.edge.trailing_zeros(), 0);
+        }
+        let start = body.object.pose().point_to_world(body.centre);
+        for _ in 0..24 {
+            body.tick(&world, DVec3::ZERO, DVec3::X);
+        }
+        let end = body.object.pose().point_to_world(body.centre);
+        assert!(end.y < start.y - 0.02, "{start:?} -> {end:?}");
     }
 
     #[test]

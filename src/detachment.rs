@@ -90,15 +90,26 @@ pub fn disconnected(
     window: [i64; 2],
     tiles: i64,
 ) -> Vec<Vec<Leaf>> {
+    disconnected_after_cuts(world, [(lo, hi)], window, tiles)
+}
+
+/// Revisit multiple saved cuts against the same terrain snapshot.
+pub fn disconnected_after_cuts(
+    world: &World,
+    cuts: impl IntoIterator<Item = (Position, Position)>,
+    window: [i64; 2],
+    tiles: i64,
+) -> Vec<Vec<Leaf>> {
     use crate::residency::TILE_CELLS;
     let mut seeds = Vec::new();
-    neighbours(world, lo, hi, &mut |leaf| seeds.push(leaf));
+    for (lo, hi) in cuts {
+        neighbours(world, lo, hi, &mut |leaf| seeds.push(leaf));
+    }
+    seeds.sort_unstable_by_key(|leaf| (leaf.lo[1], leaf.lo[0], leaf.lo[2]));
+    seeds.dedup_by_key(|leaf| leaf.lo);
     let mut seen = HashSet::new();
     let mut components = Vec::new();
     for seed in seeds {
-        if seen.len() > 32000 {
-            break;
-        }
         if !seen.insert(seed.lo) {
             continue;
         }
@@ -107,8 +118,7 @@ pub fn disconnected(
         let mut component = Vec::new();
         let mut anchored = false;
         while let Some(leaf) = queue.pop_front() {
-            if component.len() >= 12000
-                || column_grounded(world, leaf.lo)
+            if column_grounded(world, leaf.lo)
                 || [0, 2].into_iter().zip(window).any(|(a, t)| {
                     leaf.lo[a] <= t * TILE_CELLS || leaf.hi()[a] >= (t + tiles) * TILE_CELLS
                 })

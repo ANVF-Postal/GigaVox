@@ -62,6 +62,14 @@ fn initial_world(journal: &EditJournal) -> World {
     world
 }
 
+fn prepare_body(leaves:&[gigavox::detachment::Leaf], slot:usize, offset:usize, limit:usize) -> Option<(rigid::Body, MicroTree)> {
+    if slot >= rigid::SLOTS { return None; }
+    let (mut body, mesh) = rigid::Body::from_leaves(leaves,100+slot as u64)?;
+    if mesh.words().len() > limit.saturating_sub(offset) { return None; }
+    body.render_offset = offset;
+    Some((body, mesh))
+}
+
 fn main() {
     pollster::block_on(run());
 }
@@ -99,24 +107,9 @@ async fn run() {
     let mut window_min=[-1i64,-1i64];
     let mut tiles=4i64;
     let mut requested_tiles=tiles;
-    let mut pool=Pool::from_window(&world,window_min,tiles);
-    let mut pending:Option<([i64;2],i64,std::sync::mpsc::Receiver<(World,usize)>)>=None;
-    let mut integrating:Option<([i64;2],i64,Instant,std::sync::mpsc::Receiver<Integration>)>=None;
-    let mut uploading:Option<UploadState>=None;
-    let mut spare:Option<(wgpu::Buffer,wgpu::Buffer)>=None;
-    let mut held_counts=(0usize,0usize);
-    println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); GPU node words: {}; used GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.cells.len(),pool.bytes());
     // Bounded arena reserve; child groups are recycled on root-local edits.
     let limits=device.limits();
     let max_arena_words=(u64::from(limits.max_storage_buffer_binding_size).min(limits.max_buffer_size)/4) as usize;
-    assert!(pool.cells.len()<=max_arena_words,"Initial terrain exceeds GPU storage binding limit");
-    let tight=std::env::var_os("GIGAVOX_TIGHT_ARENA").is_some();
-    let mut arena_words=if tight {pool.cells.len()}else{(pool.cells.len()+262144).next_power_of_two().min(max_arena_words)};
-    let mut grid=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Adaptive node arena"),size:(arena_words*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::COPY_SRC,mapped_at_creation:false});
-    queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
-    println!("Reserved node arena: {} bytes",arena_words*4);
-    let mut pages = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Page table"), size:(page_words(MAX_TILES)*4) as u64, usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
-    queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
     // The crystals are resolution test fixtures. Natural assets share PITCH.
     let detail_caps=[0usize,32,16,8];
     let detail_names=["Native","32/m","16/m","8/m"];
@@ -159,17 +152,49 @@ async fn run() {
     let grass_base = object_data.len();
     object_data.resize(grass_base + gigavox::meadow::FRAMES * grass_capacity, 0);
     let mut grass_dirty = true;
-    let body_base = object_data.len();
-    object_data.resize(body_base + rigid::SLOTS * rigid::WORDS, 0);
+    let mut body_end = object_data.len();
+    let body_limit = (body_end + rigid::ARENA_WORDS).min(max_arena_words).min(1<<24);
     let mut bodies: Vec<rigid::Body> = Vec::new();
+    let saved_cuts = saved_journal.iter()
+        .filter(|(tile, _)| in_window(**tile, window_min, tiles))
+        .flat_map(|(_, edits)| edits.iter().filter_map(|&(lo,hi,material)| (material == 0).then_some((lo,hi))));
+    let unsupported = gigavox::detachment::disconnected_after_cuts(&world,saved_cuts,window_min,tiles);
+    for leaves in unsupported {
+        let Some((body, mesh)) = prepare_body(&leaves,bodies.len(),body_end,body_limit) else {
+            eprintln!("A disconnected piece in the save exceeds the rigid-body capacity");
+            continue;
+        };
+        for leaf in leaves {
+            world.set_cell(leaf.lo,leaf.edge.trailing_zeros(),0);
+            record_edit(&mut journal,leaf.lo,leaf.hi(),0);
+        }
+        body_end += mesh.words().len();
+        object_data.extend_from_slice(mesh.words());
+        bodies.push(body);
+    }
     let mut held_body: Option<usize> = None;
     let mut physics_time = 0.0;
 
     assert!(object_data.len()<=max_arena_words && object_data.len()<=1<<24,"Object cache exceeds binding or exact offset limit");
-    let object_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Independent microvoxel arena"),size:(object_data.len()*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    let object_buffer=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Independent microvoxel arena"),size:(body_limit*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     queue.write_buffer(&object_buffer,0,bytemuck::cast_slice(&object_data));
     println!("Micro Matter arena: {} bytes; F7 visit, F10 select next, F8 rotate selected, F9 toggle all",object_data.len()*4);
     drop(object_data);
+    let mut pool=Pool::from_window(&world,window_min,tiles);
+    let mut pending:Option<([i64;2],i64,std::sync::mpsc::Receiver<(World,usize)>)>=None;
+    let mut integrating:Option<([i64;2],i64,Instant,std::sync::mpsc::Receiver<Integration>)>=None;
+    let mut uploading:Option<UploadState>=None;
+    let mut spare:Option<(wgpu::Buffer,wgpu::Buffer)>=None;
+    let mut held_counts=(0usize,0usize);
+    println!("CPU bricks: {}; GPU bricks: {} active ({} uniform); GPU node words: {}; used GPU payload: {} bytes including page tables",world.brick_count(),pool.active(),pool.uniform(),pool.cells.len(),pool.bytes());
+    assert!(pool.cells.len()<=max_arena_words,"Initial terrain exceeds GPU storage binding limit");
+    let tight=std::env::var_os("GIGAVOX_TIGHT_ARENA").is_some();
+    let mut arena_words=if tight {pool.cells.len()}else{(pool.cells.len()+262144).next_power_of_two().min(max_arena_words)};
+    let mut grid=device.create_buffer(&wgpu::BufferDescriptor{label:Some("Adaptive node arena"),size:(arena_words*4) as u64,usage:wgpu::BufferUsages::STORAGE|wgpu::BufferUsages::COPY_DST|wgpu::BufferUsages::COPY_SRC,mapped_at_creation:false});
+    queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
+    println!("Reserved node arena: {} bytes",arena_words*4);
+    let mut pages = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Page table"), size:(page_words(MAX_TILES)*4) as u64, usage:wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
+    queue.write_buffer(&pages,0,bytemuck::cast_slice(&pool.pages));
     let camera = device.create_buffer(&wgpu::BufferDescriptor {label:Some("Camera"),size:CAMERA_BYTES,usage:wgpu::BufferUsages::UNIFORM|wgpu::BufferUsages::COPY_DST,mapped_at_creation:false});
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {label:Some("Voxel DDA"),source:wgpu::ShaderSource::Wgsl(terrain_shader().into())});
     let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -409,12 +434,17 @@ async fn run() {
                                 let change=changes.prepare(changes.current(),Fill{bounds:Bounds::new(origin,hi).expect("valid brush"),material:m}).expect("edit revision available");
                                 let mut roots=world.fill_box(origin,hi,m);
                                 let mut detached = Vec::new();
-                                if !placing && bodies.len() < rigid::SLOTS {
+                                let mut next_body_offset = body_end;
+                                let mut body_capacity_exceeded = false;
+                                if !placing {
                                     let components = gigavox::detachment::disconnected(&world, origin, hi, window_min, tiles);
                                     for leaves in components {
                                         let slot = bodies.len() + detached.len();
-                                        if slot == rigid::SLOTS { break; }
-                                        let Some((body, mesh)) = rigid::Body::from_leaves(&leaves, 100 + slot as u64) else { continue; };
+                                        let Some((body, mesh)) = prepare_body(&leaves,slot,next_body_offset,body_limit) else {
+                                            body_capacity_exceeded = true;
+                                            break;
+                                        };
+                                        next_body_offset += mesh.words().len();
                                         for leaf in &leaves {
                                             world.set_cell(leaf.lo, leaf.edge.trailing_zeros(), 0);
                                             roots.push(leaf.lo.map(|v| v.div_euclid(gigavox::EDGE as i64)));
@@ -423,11 +453,13 @@ async fn run() {
                                     }
                                 }
                                 roots.sort_unstable();roots.dedup();
-                                let mut updates=pool.update_roots(&world,&roots,arena_words);
+                                let mut updates = if body_capacity_exceeded { None } else {
+                                    pool.update_roots(&world,&roots,arena_words)
+                                };
                                 let mut grew=false;
                                 let mut attempted_words=arena_words;
                                 // Failed preflight leaves the CPU-side GPU cache untouched.
-                                while updates.is_none() {
+                                while !body_capacity_exceeded && updates.is_none() {
                                     let Some(next)=next_arena_words(attempted_words,max_arena_words) else {break;};
                                     attempted_words=next;
                                     // Allocate before committing any cache changes. Preserve old
@@ -476,11 +508,11 @@ async fn run() {
                                         for leaf in leaves {
                                             record_edit(&mut journal,leaf.lo,leaf.hi(),0);
                                         }
-                                        assert!(mesh.words().len() <= rigid::WORDS);
-                                        let offset = body_base + bodies.len() * rigid::WORDS;
+                                        let offset = body.render_offset;
                                         queue.write_buffer(&object_buffer, (offset*4) as u64, bytemuck::cast_slice(mesh.words()));
                                         bodies.push(body);
                                     }
+                                    body_end = next_body_offset;
                                     let grass = gigavox::meadow::origin();
                                     grass_dirty |= did_detach || (0..3).all(|a| hi[a]>grass[a] && origin[a]<grass[a]+gigavox::meadow::EDGE as i64);
                                     water_dirty |= did_detach;
@@ -511,7 +543,11 @@ async fn run() {
                                         for leaf in leaves {world.set_cell(leaf.lo,leaf.edge.trailing_zeros(),leaf.material);}
                                     }
                                     for (q,v) in old {world.set(q,v);}
-                                    eprintln!("Adaptive arena device limit or allocation failure; edit rejected");
+                                    if body_capacity_exceeded {
+                                        eprintln!("Cut would detach a piece beyond the rigid-body size, count, or mesh budget; edit rejected");
+                                    } else {
+                                        eprintln!("Adaptive arena device limit or allocation failure; edit rejected");
+                                    }
                                 }
                             }
                             }
@@ -774,8 +810,8 @@ async fn run() {
                         let rotation = pose.rotation();
                         let j = 6 + (grass_slot + 1 + i) * 4;
                         data[j] = (origin.as_vec3()*TERRAIN_SCALE).extend(1.0).to_array();
-                        data[j+1] = (rotation*DVec3::X).as_vec3().extend(rigid::EDGE as f32).to_array();
-                        data[j+2] = (rotation*DVec3::Y).as_vec3().extend((body_base+i*rigid::WORDS) as f32).to_array();
+                        data[j+1] = (rotation*DVec3::X).as_vec3().extend(body.render_edge as f32).to_array();
+                        data[j+2] = (rotation*DVec3::Y).as_vec3().extend(body.render_offset as f32).to_array();
                         data[j+3] = (rotation*DVec3::Z).as_vec3().extend(1.0).to_array();
                     }
                     data[LIGHT_OFFSET]=sun_direction(sun_azimuth,elevations[sun_elevation]).extend((grass_slot+1+bodies.len()) as f32).to_array();
@@ -920,7 +956,7 @@ mod brush_tests {
         let components = gigavox::detachment::disconnected(&world,lo,hi,[0,-1],1);
         let crown = components.iter().find(|leaves| leaves.iter().any(|l| l.material==6)).unwrap();
         let (mut body, mesh) = rigid::Body::from_leaves(crown,100).unwrap();
-        assert!(mesh.words().len() <= rigid::WORDS);
+        assert!(mesh.words().len() <= rigid::ARENA_WORDS);
         for leaf in crown {world.set_cell(leaf.lo,leaf.edge.trailing_zeros(),0);}
         let initial = body.object.pose();
         for _ in 0..120 {body.tick(&world,DVec3::ZERO,DVec3::Z);}
@@ -970,7 +1006,7 @@ mod brush_tests {
         let (_,camera)=module.types.iter().find(|(_,ty)|ty.name.as_deref()==Some("Camera")).expect("Camera type");
         let naga::TypeInner::Struct{members,span}=&camera.inner else{panic!("Camera must be a struct")};
         assert_eq!(u64::from(*span),CAMERA_BYTES);
-        for (name,offset) in [("objects",96),("sun",1120),("lighting",1136),("lamp",1152),("lamp_color",1168),("lod",1184)]{
+        for (name,offset) in [("objects",96),("sun",4704),("lighting",4720),("lamp",4736),("lamp_color",4752),("lod",4768)]{
             assert_eq!(members.iter().find(|m|m.name.as_deref()==Some(name)).unwrap().offset,offset);
         }
     }

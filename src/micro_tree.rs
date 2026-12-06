@@ -17,34 +17,68 @@ fn mean(values:impl IntoIterator<Item=u32>)->u32{
 }
 fn index(edge:usize,p:[usize;3])->usize{p[0]+edge*(p[1]+edge*p[2])}
 impl MicroTree{
-    pub fn build(edge:usize,dense:&[u32])->Self{
-        assert!((4..=256).contains(&edge)&&edge.is_power_of_two());
-        assert_eq!(dense.len(),edge.pow(3));
-        fn build_node(words:&mut Vec<u32>,dense:&[u32],edge:usize,p:[usize;3],span:usize)->[u32;2]{
-            if span==BRICK{
-                let mut brick=[0u32;64];
-                for z in 0..BRICK{for y in 0..BRICK{for x in 0..BRICK{
-                    brick[index(BRICK,[x,y,z])]=dense[index(edge,[p[0]+x,p[1]+y,p[2]+z])];
-                }}}
-                let color=mean(brick);
-                if color==0{return [0,0];}
-                let offset=words.len() as u32;words.extend(brick);return [offset,color];
+    pub fn build(edge: usize, dense: &[u32]) -> Self {
+        assert!((4..=256).contains(&edge) && edge.is_power_of_two());
+        assert_eq!(dense.len(), edge.pow(3));
+        Self::build_region(edge, [edge; 3], |p| dense[index(edge, p)])
+    }
+    /// Build the cubic render tree from a rectangular source, skipping its empty padding.
+    pub(crate) fn build_region(
+        edge: usize,
+        extent: [usize; 3],
+        sample: impl Fn([usize; 3]) -> u32,
+    ) -> Self {
+        assert!((4..=256).contains(&edge) && edge.is_power_of_two());
+        assert!(extent.iter().all(|&n| n <= edge));
+        fn build_node(
+            words: &mut Vec<u32>,
+            extent: [usize; 3],
+            sample: &impl Fn([usize; 3]) -> u32,
+            p: [usize; 3],
+            span: usize,
+        ) -> [u32; 2] {
+            if (0..3).any(|a| p[a] >= extent[a]) {
+                return [0, 0];
             }
-            let half=span/2;
-            let children:[_ ;8]=std::array::from_fn(|i|{
-                let q=std::array::from_fn(|a|p[a]+((i>>a)&1)*half);
-                build_node(words,dense,edge,q,half)
+            if span == BRICK {
+                let mut brick = [0u32; 64];
+                for z in 0..BRICK {
+                    for y in 0..BRICK {
+                        for x in 0..BRICK {
+                            let q = [p[0] + x, p[1] + y, p[2] + z];
+                            if (0..3).all(|a| q[a] < extent[a]) {
+                                brick[index(BRICK, [x, y, z])] = sample(q);
+                            }
+                        }
+                    }
+                }
+                let color = mean(brick);
+                if color == 0 {
+                    return [0, 0];
+                }
+                let offset = words.len() as u32;
+                words.extend(brick);
+                return [offset, color];
+            }
+            let half = span / 2;
+            let children: [_; 8] = std::array::from_fn(|i| {
+                let q = std::array::from_fn(|a| p[a] + ((i >> a) & 1) * half);
+                build_node(words, extent, sample, q, half)
             });
-            let color=mean(children.iter().map(|v|v[1]));
-            if color==0{return [0,0];}
-            let offset=words.len() as u32;
-            for child in children{words.extend(child);}
-            [offset,color]
+            let color = mean(children.iter().map(|v| v[1]));
+            if color == 0 {
+                return [0, 0];
+            }
+            let offset = words.len() as u32;
+            for child in children {
+                words.extend(child);
+            }
+            [offset, color]
         }
-        let mut words=vec![0;2];
-        let root=build_node(&mut words,dense,edge,[0;3],edge);
+        let mut words = vec![0; 2];
+        let root = build_node(&mut words, extent, &sample, [0; 3], edge);
         words[..2].copy_from_slice(&root);
-        Self{edge,words}
+        Self { edge, words }
     }
     pub fn words(&self)->&[u32]{&self.words}
     fn checked(&self,p:Position)->Option<[usize;3]>{
