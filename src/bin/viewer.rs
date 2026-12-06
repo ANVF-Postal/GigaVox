@@ -1084,7 +1084,7 @@ async fn run() {
                     }
                     for (slot, origin, edge, pitch, offset, visible) in [
                         (grass_slot, forest::metres(gigavox::meadow::origin()), gigavox::meadow::EDGE, 16.0, grass_base + (start.elapsed().as_millis() as usize / 220 % gigavox::meadow::FRAMES)*grass_capacity, grass_visible),
-                        (water_slot, if menu.particles {fluid::ORIGIN.as_dvec3()}else{forest::metres(ravine::SPRING)}, if menu.particles{fluid::EDGE}else{brook::EDGE}, 4.0, water_offset, menu.particles || water_visible),
+                        (water_slot, if menu.particles {fluid::ORIGIN.as_dvec3()}else{forest::metres(ravine::SPRING)}, if menu.particles{fluid::EDGE}else{brook::EDGE}, if menu.particles {TERRAIN_SCALE}else{4.0}, water_offset, menu.particles || water_visible),
                     ] {
                         let j = 6 + slot * 4;
                         data[j] = (origin.as_vec3() * TERRAIN_SCALE).extend(if visible { pitch / TERRAIN_SCALE } else { 0.0 }).to_array();

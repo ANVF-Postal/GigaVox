@@ -62,7 +62,9 @@ impl Menu {
                         });
                         if self.tool == Tool::Chisel {
                             egui::ComboBox::from_label("Material")
-                                .selected_text(materials.get(*material).map_or("Unknown", |d| &d.name))
+                                .selected_text(
+                                    materials.get(*material).map_or("Unknown", |d| &d.name),
+                                )
                                 .show_ui(ui, |ui| {
                                     for (id, definition) in materials.iter() {
                                         ui.selectable_value(material, id, &definition.name);
@@ -92,7 +94,13 @@ impl Menu {
                         });
                         if self.particles {
                             ui.checkbox(&mut self.spring, "Spring source");
-                            ui.label(format!("{litres:.1} L    {ms:.2} ms / physics step"));
+                            ui.label(format!(
+                                "{litres:.1} / {:.0} L    {ms:.2} ms / physics step",
+                                gigavox::fluid::CAPACITY_LITRES
+                            ));
+                            if litres >= gigavox::fluid::CAPACITY_LITRES {
+                                ui.label("Particle budget reached");
+                            }
                             if ui.button("Clear particle water").clicked() {
                                 action = Some(Action::Clear);
                             }

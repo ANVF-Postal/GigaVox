@@ -32,7 +32,7 @@ fn sample_cell(p: vec3<i32>, page: u32) -> vec2<u32> {
 fn object_sample(p:vec3<i32>,edge:i32,base:u32,min_span:i32)->vec2<u32>{
     var span=edge;
     var node=base;
-    for(var depth=0u;depth<8u;depth++){
+    while span>=4{
         let child_base=base+object_cells[node];
         let color=object_cells[node+1u];
         if color==0u || span<=min_span{return vec2<u32>(color,u32(span));}
