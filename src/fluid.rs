@@ -232,7 +232,11 @@ impl Fluid {
             let below = q - IVec3::Y;
             let supported =
                 !air(world, below) || self.pool.contains(&below) || self.pool.contains(&q);
-            !(supported && p.v.y <= 0.1 && deposit(world, &mut self.pool, q))
+            // Keep fast tangential flow in the momentum solver on terrain.
+            // Entering existing water still transfers the parcel to the pool.
+            let slow = p.v.x * p.v.x + p.v.z * p.v.z < 0.35 * 0.35;
+            let submerged = self.pool.contains(&q) || self.pool.contains(&below);
+            !(supported && (slow || submerged) && p.v.y <= 0.1 && deposit(world, &mut self.pool, q))
         });
         self.tick = self.tick.wrapping_add(1);
         if self.tick % 4 == 0 {
@@ -254,13 +258,25 @@ impl Fluid {
             let dest = if vacant(below) {
                 Some(below)
             } else {
-                // A single-cell film can run over a lip without a second
-                // layer of water providing lateral pressure.
-                SIDES
-                    .iter()
-                    .map(|&d| q + d)
-                    .find(|&edge| vacant(edge) && vacant(edge - IVec3::Y))
-                    .map(|edge| edge - IVec3::Y)
+                // Estimate the downhill direction across voxel stair treads.
+                // Move one face at a time and stop searching at walls or water.
+                let mut best = None;
+                let mut nearest = 9;
+                for side in SIDES {
+                    for distance in 1..nearest {
+                        let next = q + side * distance;
+                        if !vacant(next) {
+                            break;
+                        }
+                        if vacant(next - IVec3::Y) {
+                            nearest = distance;
+                            let edge = q + side;
+                            best = Some(if distance == 1 { edge - IVec3::Y } else { edge });
+                            break;
+                        }
+                    }
+                }
+                best
             };
             if let Some(dest) = dest {
                 self.pool.remove(&q);
@@ -363,6 +379,38 @@ mod tests {
             "4096 particles, median step {:?}, median mesh {:?}",
             steps[60], meshes[60]
         );
+    }
+
+    #[test]
+    fn a_grazing_jet_keeps_moving_across_a_flat_bank() {
+        let mut world = World::default();
+        world.fill_box([-64, 0, -32], [64, 16, 32], 3);
+        let mut fluid = Fluid::default();
+        fluid.emit(&world, Vec3::new(0., 1.08, 0.), Vec3::new(4., -1., 0.), 8);
+        let volume = fluid.litres();
+        for _ in 0..30 {
+            fluid.step(&world);
+        }
+        assert_eq!(fluid.litres(), volume);
+        let downstream = fluid.particles.iter().filter(|p| p.x.x > 0.5).count() * 8
+            + fluid.pool.iter().filter(|q| q.x >= 8).count();
+        assert!(downstream >= 32, "{downstream} fine cells past 0.5 m");
+    }
+
+    #[test]
+    fn a_thin_film_drains_over_multiple_terraces_into_a_basin() {
+        let mut world = World::default();
+        world.fill_box([-1, 0, -1], [22, 22, 2], 3);
+        for x in 0..21 {
+            let floor = 16 - x / 5;
+            world.fill_box([x, floor, 0], [x + 1, 22, 1], 0);
+        }
+        let mut fluid = Fluid::default();
+        fluid.pool.insert(IVec3::new(0, 16, 0));
+        for _ in 0..25 {
+            fluid.settle(&world);
+        }
+        assert_eq!(fluid.pool, HashSet::from([IVec3::new(20, 12, 0)]));
     }
 
     #[test]
