@@ -133,6 +133,13 @@ fn deposit(world: &World, pool: &mut HashSet<IVec3>, start: IVec3) -> bool {
     false
 }
 
+fn surface(pool: &HashSet<IVec3>, mut q: IVec3) -> IVec3 {
+    while pool.contains(&(q + IVec3::Y)) {
+        q += IVec3::Y;
+    }
+    q
+}
+
 // Withdraw exactly one parcel of connected resting water. Keep its centre in
 // a wet cell even along concave banks, where the centroid can lie in rock.
 fn wake(
@@ -181,8 +188,10 @@ fn wake(
         })
         .unwrap();
     let x = (nearest.as_vec3() + Vec3::splat(0.5)) / SUBUNITS as f32;
+    cells.sort_unstable_by_key(|q| std::cmp::Reverse(q.y));
     for q in cells {
-        pool.remove(&q);
+        let top = surface(pool, q);
+        pool.remove(&top);
     }
     Some(Particle {
         x,
@@ -244,7 +253,7 @@ impl Fluid {
         }
         for i in 0..incoming {
             let p = self.particles[i];
-            if p.v.length_squared() < 0.36 {
+            if p.liquid || p.v.length_squared() < 0.36 {
                 continue;
             }
             let ahead = cell(p.x + p.v.normalize() * 0.09);
@@ -341,6 +350,11 @@ impl Fluid {
             let below = q - IVec3::Y;
             let supported =
                 !air(world, below) || self.pool.contains(&below) || self.pool.contains(&q);
+            // Dissipate submerged relative motion upon rejoining the quiet bulk.
+            if p.liquid && self.pool.contains(&q) {
+                p.v *= 0.88;
+                p.affine *= 0.88;
+            }
             if supported && p.v.length_squared() < 0.35 * 0.35 {
                 p.quiet = p.quiet.saturating_add(1);
             } else {
@@ -362,8 +376,9 @@ impl Fluid {
         cells.sort_unstable_by_key(|q| (q.y, q.z, q.x));
         // A submerged opening releases moving liquid under hydrostatic head.
         // Probe the intact column before relaxation can flatten the difference.
+        let mut discharges = Vec::new();
         for &q in &cells {
-            if !self.pool.contains(&q) || !self.pool.contains(&(q + IVec3::Y * 2)) {
+            if !self.pool.contains(&(q + IVec3::Y)) || !self.pool.contains(&(q + IVec3::Y * 2)) {
                 continue;
             }
             let Some(side) = SIDES.into_iter().find(|&d| {
@@ -380,7 +395,15 @@ impl Fluid {
                 height += 1;
             }
             let speed = (2. * 9.81 * height as f32 / SUBUNITS as f32).sqrt();
-            if let Some(parcel) = wake(&mut self.pool, q, world, side.as_vec3() * speed) {
+            discharges.push((q, side.as_vec3() * speed));
+        }
+        // Evaluate every outlet against the same free surface. Withdrawing a
+        // parcel must never manufacture a new pressure outlet on this pass.
+        for (q, velocity) in discharges {
+            if !self.pool.contains(&(q + IVec3::Y * 2)) {
+                continue;
+            }
+            if let Some(parcel) = wake(&mut self.pool, q, world, velocity) {
                 self.particles.push(parcel);
                 changed = true;
             }
@@ -397,6 +420,8 @@ impl Fluid {
             let vacant = |cell| !self.pool.contains(&cell) && air(world, cell);
             let dest = if vacant(below) {
                 Some(below)
+            } else if self.pool.contains(&(q + IVec3::Y)) {
+                None
             } else {
                 // Estimate the downhill direction across voxel stair treads.
                 // Move one face at a time and stop searching at walls or water.
@@ -431,15 +456,18 @@ impl Fluid {
         // exposed edges with fluid one layer above anywhere on that sheet.
         let mut remaining = self.pool.clone();
         let mut seeds: Vec<_> = remaining.iter().copied().collect();
-        seeds.sort_unstable_by_key(|q| (q.y, q.z, q.x));
+        // Start each sheet at incoming excess so a local pour advances the
+        // nearby shore before drawing a stripe along a distant map axis.
+        seeds.sort_by_cached_key(|q| (q.y, !self.pool.contains(&(*q + IVec3::Y)), q.z, q.x));
         for seed in seeds {
             if !remaining.remove(&seed) {
                 continue;
             }
-            let mut stack = vec![seed];
+            let mut stack = VecDeque::from([seed]);
             let mut donors = Vec::new();
-            let mut outlets = HashSet::new();
-            while let Some(q) = stack.pop() {
+            let mut outlets = Vec::new();
+            let mut seen = HashSet::new();
+            while let Some(q) = stack.pop_front() {
                 let above = q + IVec3::Y;
                 if self.pool.contains(&above) {
                     donors.push(above);
@@ -447,18 +475,30 @@ impl Fluid {
                 for side in SIDES {
                     let next = q + side;
                     if remaining.remove(&next) {
-                        stack.push(next);
-                    } else if !self.pool.contains(&next) && air(world, next) {
-                        outlets.insert(next);
+                        stack.push_back(next);
+                    } else if !self.pool.contains(&next) && air(world, next) && seen.insert(next) {
+                        outlets.push(next);
                     }
                 }
             }
-            let mut outlets: Vec<_> = outlets.into_iter().collect();
-            outlets.sort_unstable_by_key(|q| (q.z, q.x));
+            // Fill shoreline pockets before extending a thin finger. BFS keeps
+            // equally supported outlets together along the connected shoreline.
+            if donors.is_empty() {
+                continue;
+            }
+            outlets.sort_by_cached_key(|&q| {
+                std::cmp::Reverse(
+                    SIDES
+                        .iter()
+                        .filter(|&&d| self.pool.contains(&(q + d)))
+                        .count(),
+                )
+            });
             for (source, dest) in donors.into_iter().zip(outlets) {
                 changed = true;
-                self.pool.remove(&source);
-                remaining.remove(&source);
+                let top = surface(&self.pool, source);
+                self.pool.remove(&top);
+                remaining.remove(&top);
                 if in_domain(dest) {
                     self.pool.insert(dest);
                 }
@@ -563,6 +603,127 @@ mod tests {
             "4096 particles, median step {:?}, median mesh {:?}",
             steps[60], meshes[60]
         );
+    }
+
+    #[test]
+    fn ravine_spring_reaches_the_lower_bed_and_quiets_after_shutoff() {
+        let mut world = World::default();
+        crate::ravine::generate(&mut world, -1, 0);
+        crate::ravine::generate(&mut world, 0, 0);
+        let mut fluid = Fluid::default();
+        for _ in 0..480 {
+            fluid.emit(&world, Vec3::new(0.2, 10.85, 4.), Vec3::new(1.8, 0., 0.), 1);
+            fluid.step(&world);
+        }
+        for _ in 0..2400 {
+            fluid.step(&world);
+            if fluid.resting && fluid.particles.is_empty() {
+                break;
+            }
+        }
+        assert!(fluid.pool.iter().any(|q| q.x >= 64 && q.y < 160));
+        assert!(
+            fluid.resting && fluid.particles.is_empty(),
+            "active {}, stored {}",
+            fluid.particles.len(),
+            fluid.pool.len()
+        );
+        assert_eq!(fluid.litres(), 937.5);
+    }
+
+    #[test]
+    fn localized_inflow_advances_the_near_shore_first() {
+        let mut world = World::default();
+        world.fill_box([-40, 0, -1], [80, 16, 2], 3);
+        world.fill_box([-40, 16, -1], [80, 24, 0], 3);
+        world.fill_box([-40, 16, 1], [80, 24, 2], 3);
+        let mut fluid = Fluid::default();
+        for x in 0..40 {
+            fluid.pool.insert(IVec3::new(x, 16, 0));
+        }
+        fluid.pool.insert(IVec3::new(27, 17, 0));
+        fluid.settle(&world);
+        assert!(fluid.pool.contains(&IVec3::new(40, 16, 0)));
+        assert!(!fluid.pool.contains(&IVec3::new(-1, 16, 0)));
+        assert_eq!(fluid.pool.len(), 41);
+    }
+
+    #[test]
+    fn small_pour_at_the_spillway_preserves_visible_bulk() {
+        let (world, mut fluid) = dam_demo();
+        let original = fluid.pool.clone();
+        fluid.emit(
+            &world,
+            Vec3::new(0.65, 1.8, 0.25),
+            Vec3::new(0.4, -3., 0.),
+            1,
+        );
+        for t in 0..360 {
+            fluid.step(&world);
+            assert_eq!(fluid.litres(), 251.953125);
+            if t % 4 == 0 {
+                let mesh = fluid.mesh(&world);
+                let visible = original
+                    .iter()
+                    .filter(|&&q| {
+                        mesh.sample((q - cell(ORIGIN)).as_i64vec3().to_array(), 1)
+                            .unwrap()
+                            .0
+                            != 0
+                    })
+                    .count();
+                assert!(
+                    visible >= original.len() - 8,
+                    "step {t}: {visible} original cells visible"
+                );
+            }
+        }
+        assert!(fluid.resting && fluid.particles.is_empty());
+    }
+
+    #[test]
+    fn overflowing_reservoir_stops_at_the_sill_and_keeps_its_bed_covered() {
+        let (mut world, mut fluid) = dam_demo();
+        // Keep splash inside the test channel while leaving the gate at sill height.
+        for (lo, hi) in [
+            ([-1, 28, -1], [65, 50, 0]),
+            ([-1, 28, 8], [65, 50, 9]),
+            ([-1, 28, 0], [0, 50, 8]),
+            ([64, 28, 0], [65, 50, 8]),
+        ] {
+            world.fill_box(lo, hi, 3);
+        }
+        for _ in 0..96 {
+            fluid.emit(
+                &world,
+                Vec3::new(0.7, 1.85, 0.25),
+                Vec3::new(1., -2., 0.),
+                1,
+            );
+            fluid.step(&world);
+        }
+        for _ in 0..1200 {
+            fluid.step(&world);
+        }
+        assert_eq!(fluid.litres(), 437.5);
+        assert!(
+            fluid.resting && fluid.particles.is_empty(),
+            "active {}, stored {}",
+            fluid.particles.len(),
+            fluid.pool.len()
+        );
+        let downstream = fluid.pool.iter().filter(|q| q.x > 16).count();
+        assert!(downstream > 640, "only {downstream} cells over sill");
+        for x in 0..16 {
+            for z in 0..8 {
+                for y in 16..24 {
+                    assert!(
+                        fluid.pool.contains(&IVec3::new(x, y, z)),
+                        "dry cell {x} {y} {z}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
