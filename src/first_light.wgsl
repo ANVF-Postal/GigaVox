@@ -68,9 +68,10 @@ struct SurfaceHit {
     normal:vec3<f32>,
     voxel:f32,
     emission:vec3<f32>,
+    water:bool,
 }
 fn no_hit()->SurfaceHit{
-    return SurfaceHit(vec3<f32>(0.0),-1.0,vec3<f32>(0.0,1.0,0.0),1.0,vec3<f32>(0.0));
+    return SurfaceHit(vec3<f32>(0.0),-1.0,vec3<f32>(0.0,1.0,0.0),1.0,vec3<f32>(0.0),false);
 }
 // Object-space ray parameter is in terrain finest units.
 // Each object's samples per terrain unit and packed offset are explicit.
@@ -113,7 +114,7 @@ fn object_hit(eye:vec3<f32>,rd:vec3<f32>,obj:Object,reach:f32,reference:bool)->S
         if v!=0u{
             let rgb=vec3<f32>(f32(v&255u),f32((v>>8u)&255u),f32((v>>16u)&255u))/255.0;
             let n=face.x*obj.x.xyz+face.y*obj.y.xyz+face.z*obj.z.xyz;
-            return SurfaceHit(rgb,t,n,f32(min_span)/scale,vec3<f32>(0.0));
+            return SurfaceHit(rgb,t,n,f32(min_span)/scale,vec3<f32>(0.0),false);
         }
         // F3 uses fine cell steps as a reference in native detail.
         let span=select(i32(sampled.y),min_span,reference);
@@ -228,7 +229,7 @@ fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)
             if primary && cam.selection.w > 0.5 && all(p >= vec3<i32>(cam.selection.xyz+offset)) && all(p < vec3<i32>(cam.selection.xyz+offset)+vec3<i32>(i32(cam.selection.w))) {
                 color = mix(color,vec3<f32>(1.0,0.85,0.2),0.45);
             }
-            return SurfaceHit(color,travel,normal,f32(span_lod),emission);
+            return SurfaceHit(color,travel,normal,f32(span_lod),emission,false);
         }
         var axis=0u;
         if side.y<side[axis]{axis=1u;}
@@ -242,14 +243,17 @@ fn terrain_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,reference:bool,primary:bool)
     return no_hit();
 }
 
-fn scene_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,primary:bool)->SurfaceHit{
+fn scene_hit(eye:vec3<f32>,rd:vec3<f32>,reach:f32,primary:bool,skip_water:bool)->SurfaceHit{
     let reference=primary && cam.viewport.w>=0.5;
     var nearest=no_hit();
     var limit=reach;
     for(var j=0u;j<min(u32(cam.sun.w),72u);j++){
+        let water=j==u32(cam.lamp_color.w);
+        if skip_water && water { continue; }
         let h=object_hit(eye,rd,cam.objects[j],limit,reference);
         if h.t>=0.0 && h.t<limit{
             nearest=h;
+            nearest.water=water;
             limit=h.t;
         }
     }
@@ -303,12 +307,27 @@ fn shade(h:SurfaceHit,eye:vec3<f32>,rd:vec3<f32>)->vec3<f32>{
     }
     let uv=(2.0*pos.xy-cam.viewport.xy)/cam.viewport.y;
     let rd=normalize(cam.forward.xyz+0.7*(uv.x*cam.right.xyz-uv.y*cam.up.xyz));
-    let h=scene_hit(cam.eye.xyz,rd,1e20,true);
+    let h=scene_hit(cam.eye.xyz,rd,1e20,true,false);
     let horizon = vec3<f32>(0.62,0.73,0.80);
     let sky=mix(horizon,vec3<f32>(0.18,0.39,0.67),clamp(rd.y,0.0,1.0));
     if h.t>=0.0 {
         let fog = 0.88 * smoothstep(f32(ROOT_EDGE)*4.0, f32(ROOT_EDGE)*54.0, h.t);
-        return vec4<f32>(mix(shade(h,cam.eye.xyz,rd),horizon,fog),1.0);
+        var color=shade(h,cam.eye.xyz,rd);
+        if h.water {
+            let n=normalize(h.normal);
+            let transmitted=refract(rd,n,1.0/1.333);
+            let start=cam.eye.xyz+rd*h.t+transmitted*0.02;
+            let bed=scene_hit(start,transmitted,24.0,false,true);
+            if bed.t>=0.0 {
+                let through=exp(-vec3<f32>(0.19,0.085,0.06)*bed.t);
+                color=mix(color,bed.color*(0.48+0.52*max(dot(bed.normal,cam.sun.xyz),0.0)),through);
+            }
+            let reflection=reflect(rd,n);
+            let reflected_sky=mix(horizon,vec3<f32>(0.18,0.39,0.67),clamp(reflection.y,0.0,1.0));
+            let fresnel=0.02+0.98*pow(1.0-clamp(dot(-rd,n),0.0,1.0),5.0);
+            color=mix(color,reflected_sky,fresnel);
+        }
+        return vec4<f32>(mix(color,horizon,fog),1.0);
     }
     return vec4<f32>(sky,1.0);
 }

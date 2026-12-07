@@ -11,7 +11,7 @@ const DX: f32 = 0.25;
 const REST_VOLUME: f32 = DX * DX * DX / 8.;
 pub const CAPACITY_LITRES: f32 = LIMIT as f32 * REST_VOLUME * 1000.;
 pub const MESH_WORDS: usize = {
-    // A parcel touches at most eight bricks. At each coarser level the
+    // A parcel kernel touches at most eight bricks. At each coarser level the
     // number of child groups is also bounded by the size of that level.
     let max_bricks = LIMIT * 8;
     let mut words = 2 + max_bricks * 64;
@@ -35,6 +35,8 @@ struct Particle {
     v: Vec3,
     affine: Mat3,
     volume_ratio: f32,
+    liquid: bool,
+    quiet: u8,
 }
 
 #[derive(Default)]
@@ -51,6 +53,8 @@ pub struct Fluid {
     transfers: Vec<(usize, Vec3, f32)>,
     pool: HashSet<IVec3>,
     tick: u32,
+    resting: bool,
+    mesh_current: bool,
     sequence: u32,
 }
 
@@ -129,6 +133,67 @@ fn deposit(world: &World, pool: &mut HashSet<IVec3>, start: IVec3) -> bool {
     false
 }
 
+// Withdraw exactly one parcel of connected resting water. Keep its centre in
+// a wet cell even along concave banks, where the centroid can lie in rock.
+fn wake(
+    pool: &mut HashSet<IVec3>,
+    start: IVec3,
+    world: &World,
+    velocity: Vec3,
+) -> Option<Particle> {
+    if !pool.contains(&start) || !air(world, start) {
+        return None;
+    }
+    let mut cells = [start; 8];
+    let mut len = 1;
+    let mut cursor = 0;
+    while cursor < len && len < 8 {
+        let q = cells[cursor];
+        cursor += 1;
+        for d in [
+            IVec3::X,
+            IVec3::Z,
+            IVec3::NEG_X,
+            IVec3::NEG_Z,
+            IVec3::Y,
+            IVec3::NEG_Y,
+        ] {
+            let next = q + d;
+            if pool.contains(&next) && !cells[..len].contains(&next) && air(world, next) {
+                cells[len] = next;
+                len += 1;
+                if len == 8 {
+                    break;
+                }
+            }
+        }
+    }
+    if len < 8 {
+        return None;
+    }
+    let centre = cells.iter().fold(Vec3::ZERO, |sum, q| sum + q.as_vec3()) / 8.;
+    let nearest = cells
+        .iter()
+        .min_by(|a, b| {
+            a.as_vec3()
+                .distance_squared(centre)
+                .total_cmp(&b.as_vec3().distance_squared(centre))
+        })
+        .unwrap();
+    let x = (nearest.as_vec3() + Vec3::splat(0.5)) / SUBUNITS as f32;
+    for q in cells {
+        pool.remove(&q);
+    }
+    Some(Particle {
+        x,
+        v: velocity,
+        affine: Mat3::ZERO,
+        volume_ratio: 1.,
+        liquid: true,
+        quiet: 0,
+    })
+}
+
 impl Fluid {
     pub fn count(&self) -> usize {
         self.particles.len() + self.pool.len().div_ceil(8)
@@ -148,11 +213,55 @@ impl Fluid {
                     v: velocity,
                     affine: Mat3::ZERO,
                     volume_ratio: 1.,
+                    liquid: false,
+                    quiet: 0,
                 });
             }
         }
     }
+    pub fn terrain_changed(&mut self) {
+        self.resting = false;
+        self.mesh_current = false;
+    }
+
+    pub fn take_mesh(&mut self, world: &World, force: bool) -> Option<MicroTree> {
+        if self.mesh_current && !force {
+            return None;
+        }
+        self.mesh_current = true;
+        Some(self.mesh(world))
+    }
+
     pub fn step(&mut self, world: &World) {
+        // Mobilize the receiving liquid before the shared particle/grid solve.
+        // The withdrawn mass starts at rest. Its velocity comes from the grid.
+        let incoming = self.particles.len();
+        if incoming > 0 {
+            self.terrain_changed();
+        }
+        if self.resting && incoming == 0 {
+            return;
+        }
+        for i in 0..incoming {
+            let p = self.particles[i];
+            if p.v.length_squared() < 0.36 {
+                continue;
+            }
+            let ahead = cell(p.x + p.v.normalize() * 0.09);
+            for q in [ahead, cell(p.x), ahead - IVec3::Y] {
+                let target = (q.as_vec3() + Vec3::splat(0.5)) / SUBUNITS as f32;
+                if !self.pool.contains(&q)
+                    || (1..=4).any(|n| blocked(world, p.x.lerp(target, n as f32 / 4.)))
+                {
+                    continue;
+                }
+                if let Some(resident) = wake(&mut self.pool, q, world, Vec3::ZERO) {
+                    self.particles[i].liquid = true;
+                    self.particles.push(resident);
+                    break;
+                }
+            }
+        }
         self.grid.clear();
         self.nodes.clear();
         self.transfers.clear();
@@ -224,7 +333,7 @@ impl Fluid {
                 }
             }
         }
-        self.particles.retain(|p| {
+        self.particles.retain_mut(|p| {
             if !inside(p.x) || blocked(world, p.x) {
                 return false;
             }
@@ -232,25 +341,56 @@ impl Fluid {
             let below = q - IVec3::Y;
             let supported =
                 !air(world, below) || self.pool.contains(&below) || self.pool.contains(&q);
-            // Keep fast tangential flow in the momentum solver on terrain.
-            // Entering existing water still transfers the parcel to the pool.
-            let slow = p.v.x * p.v.x + p.v.z * p.v.z < 0.35 * 0.35;
-            let submerged = self.pool.contains(&q) || self.pool.contains(&below);
-            !(supported && (slow || submerged) && p.v.y <= 0.1 && deposit(world, &mut self.pool, q))
+            if supported && p.v.length_squared() < 0.35 * 0.35 {
+                p.quiet = p.quiet.saturating_add(1);
+            } else {
+                p.quiet = 0;
+            }
+            !(p.quiet >= 5 && deposit(world, &mut self.pool, q))
         });
         self.tick = self.tick.wrapping_add(1);
         if self.tick % 4 == 0 {
-            self.settle(world);
+            self.resting = !self.settle(world);
+            self.mesh_current &= self.resting;
         }
     }
 
-    fn settle(&mut self, world: &World) {
+    fn settle(&mut self, world: &World) -> bool {
+        let mut changed = false;
         // Bottom first lets an entire column follow its base through a cut.
         let mut cells: Vec<_> = self.pool.iter().copied().collect();
         cells.sort_unstable_by_key(|q| (q.y, q.z, q.x));
+        // A submerged opening releases moving liquid under hydrostatic head.
+        // Probe the intact column before relaxation can flatten the difference.
+        for &q in &cells {
+            if !self.pool.contains(&q) || !self.pool.contains(&(q + IVec3::Y * 2)) {
+                continue;
+            }
+            let Some(side) = SIDES.into_iter().find(|&d| {
+                let outside = q + d;
+                air(world, outside)
+                    && !self.pool.contains(&outside)
+                    && air(world, outside + IVec3::Y)
+                    && !self.pool.contains(&(outside + IVec3::Y))
+            }) else {
+                continue;
+            };
+            let mut height = 1;
+            while self.pool.contains(&(q + IVec3::Y * height)) {
+                height += 1;
+            }
+            let speed = (2. * 9.81 * height as f32 / SUBUNITS as f32).sqrt();
+            if let Some(parcel) = wake(&mut self.pool, q, world, side.as_vec3() * speed) {
+                self.particles.push(parcel);
+                changed = true;
+            }
+        }
         for q in cells {
+            if !self.pool.contains(&q) {
+                continue;
+            }
             if !air(world, q) {
-                self.pool.remove(&q);
+                changed |= self.pool.remove(&q);
                 continue;
             }
             let below = q - IVec3::Y;
@@ -279,6 +419,7 @@ impl Fluid {
                 best
             };
             if let Some(dest) = dest {
+                changed = true;
                 self.pool.remove(&q);
                 if in_domain(dest) {
                     self.pool.insert(dest);
@@ -315,6 +456,7 @@ impl Fluid {
             let mut outlets: Vec<_> = outlets.into_iter().collect();
             outlets.sort_unstable_by_key(|q| (q.z, q.x));
             for (source, dest) in donors.into_iter().zip(outlets) {
+                changed = true;
                 self.pool.remove(&source);
                 remaining.remove(&source);
                 if in_domain(dest) {
@@ -322,25 +464,67 @@ impl Fluid {
                 }
             }
         }
+        changed
     }
 
     pub fn mesh(&self, world: &World) -> MicroTree {
         // Airborne samples and settled volume share the terrain lattice.
-        let points = self
-            .pool
+        // Reconstruct overlapping moving parcels on the same grid as the pool.
+        // A compact radial kernel gives touching parcels a continuous surface.
+        let mut density = HashMap::<IVec3, f32>::new();
+        for p in self.particles.iter().filter(|p| p.liquid) {
+            let centre = p.x * SUBUNITS as f32 - Vec3::splat(0.5);
+            let lo = (centre - Vec3::splat(1.8)).ceil().as_ivec3();
+            let hi = (centre + Vec3::splat(1.8)).floor().as_ivec3();
+            for z in lo.z..=hi.z {
+                for y in lo.y..=hi.y {
+                    for x in lo.x..=hi.x {
+                        let q = IVec3::new(x, y, z);
+                        let w = 1. - q.as_vec3().distance_squared(centre) / (1.8 * 1.8);
+                        if w > 0. {
+                            *density.entry(q).or_default() += w * w;
+                        }
+                    }
+                }
+            }
+        }
+        let surface = density
+            .into_iter()
+            .filter_map(|(q, w)| (w >= 0.25).then_some(q));
+        let spray = self
+            .particles
             .iter()
-            .copied()
-            .chain(self.particles.iter().map(|p| cell(p.x)));
+            .filter(|p| !p.liquid)
+            .map(|p| cell(p.x));
+        let points = self.pool.iter().copied().chain(surface).chain(spray);
         MicroTree::from_points(
             EDGE,
             points
-                .filter(|&q| air(world, q))
-                .map(|q| ((q - cell(ORIGIN)).as_uvec3().to_array(), 0xffbd913d)),
+                .filter(|&q| in_domain(q) && air(world, q))
+                .map(|q| ((q - cell(ORIGIN)).as_uvec3().to_array(), 0xffa78336)),
         )
     }
     pub fn litres(&self) -> f32 {
         (self.particles.len() * 8 + self.pool.len()) as f32 * REST_VOLUME * 125.
     }
+}
+
+// Four-metre flume, closed at both ends. The removable gate divides a
+// one-metre upstream reservoir from the initially dry downstream bed.
+pub fn dam_demo() -> (World, Fluid) {
+    let mut world = World::default();
+    world.fill_box([-1, 0, -1], [65, 28, 9], 3);
+    world.fill_box([0, 16, 0], [64, 40, 8], 0);
+    world.fill_box([16, 16, 0], [17, 24, 8], 4);
+    let mut fluid = Fluid::default();
+    for x in 0..16 {
+        for z in 0..8 {
+            for y in 16..24 {
+                fluid.pool.insert(IVec3::new(x, y, z));
+            }
+        }
+    }
+    (world, fluid)
 }
 
 #[cfg(test)]
@@ -379,6 +563,54 @@ mod tests {
             "4096 particles, median step {:?}, median mesh {:?}",
             steps[60], meshes[60]
         );
+    }
+
+    #[test]
+    fn jet_transfers_momentum_to_resident_water() {
+        let (world, mut fluid) = dam_demo();
+        let origin = Vec3::new(0.25, 1.51, 0.25);
+        fluid.emit(&world, origin, Vec3::new(5., -1., 0.), 8);
+        let incoming = fluid.particles.len();
+        let volume = fluid.litres();
+        fluid.step(&world);
+        let residents = &fluid.particles[incoming..];
+        assert!(residents.iter().any(|p| p.v.x > 0.5));
+        assert_eq!(fluid.litres(), volume);
+        for _ in 0..24 {
+            fluid.step(&world);
+        }
+        assert!(fluid
+            .particles
+            .iter()
+            .any(|p| p.liquid && p.x.x > origin.x + 0.3));
+        assert_eq!(fluid.litres(), volume);
+    }
+
+    #[test]
+    fn cutting_a_dam_releases_a_conserved_moving_front() {
+        let (mut world, mut fluid) = dam_demo();
+        let initial = fluid.pool.clone();
+        for _ in 0..24 {
+            fluid.step(&world);
+        }
+        assert_eq!(fluid.pool, initial);
+        assert!(fluid.resting);
+        assert!(fluid.take_mesh(&world, false).is_some());
+        assert!(fluid.take_mesh(&world, false).is_none());
+        world.fill_box([16, 16, 0], [17, 40, 8], 0);
+        fluid.terrain_changed();
+        let volume = fluid.litres();
+        for _ in 0..4 {
+            fluid.step(&world);
+        }
+        assert!(fluid.particles.iter().any(|p| p.v.x > 1.));
+        for _ in 0..116 {
+            fluid.step(&world);
+        }
+        let downstream = fluid.pool.iter().filter(|q| q.x > 20).count()
+            + 8 * fluid.particles.iter().filter(|p| cell(p.x).x > 20).count();
+        assert!(downstream > initial.len() / 5, "downstream {downstream}");
+        assert_eq!(fluid.litres(), volume);
     }
 
     #[test]
@@ -432,10 +664,16 @@ mod tests {
                 fluid.emit(&world, Vec3::new(0., 2., 0.), -Vec3::Y, 2);
                 fluid.step(&world);
             }
-            for _ in 0..120 {
+            for _ in 0..720 {
                 fluid.step(&world);
             }
-            assert!(fluid.particles.is_empty());
+            assert!(
+                fluid.particles.is_empty(),
+                "active {}, stored {}, first {:?}",
+                fluid.particles.len(),
+                fluid.pool.len(),
+                fluid.particles.first().map(|p| (p.x, p.v))
+            );
             let mesh = fluid.mesh(&world);
             for x in -8..8 {
                 for z in -8..8 {
@@ -472,6 +710,7 @@ mod tests {
         assert!(fluid.particles.is_empty());
         assert!(fluid.pool.iter().all(|p| p.y >= 32));
         world.fill_box([-16, 30, -16], [16, 32, 16], 0);
+        fluid.terrain_changed();
         for _ in 0..40 {
             fluid.step(&world);
         }

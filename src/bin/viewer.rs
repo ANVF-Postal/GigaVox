@@ -121,14 +121,19 @@ fn main() {
     pollster::block_on(run());
 }
 async fn run() {
+    let water_demo = std::env::args_os().any(|arg| arg == "--water-demo");
     let save_path = std::env::var_os("GIGAVOX_SAVE")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "spring-ravine.save".into());
-    let mut journal = match gigavox::save::load(&save_path) {
-        Ok(journal) => journal,
-        Err(error) => {
-            eprintln!("Cannot load {}: {error}", save_path.display());
-            return;
+    let mut journal = if water_demo {
+        EditJournal::default()
+    } else {
+        match gigavox::save::load(&save_path) {
+            Ok(journal) => journal,
+            Err(error) => {
+                eprintln!("Cannot load {}: {error}", save_path.display());
+                return;
+            }
         }
     };
     let mut saved_journal = journal.clone();
@@ -172,7 +177,11 @@ async fn run() {
         config.format = format;
     }
     surface.configure(&device, &config);
-    let mut world = initial_world(&journal);
+    let (mut world, mut fluid) = if water_demo {
+        fluid::dam_demo()
+    } else {
+        (initial_world(&journal), fluid::Fluid::default())
+    };
     let mut window_min = [-1i64, -1i64];
     let mut tiles = 4i64;
     let mut requested_tiles = tiles;
@@ -424,6 +433,12 @@ async fn run() {
     let mut eye = detail_plot_eye();
     let mut yaw = std::f32::consts::FRAC_PI_4;
     let mut pitch = -0.25f32;
+    if water_demo {
+        eye = Vec3::new(1.8, 4.8, -1.2);
+        let aim = (Vec3::new(1.2, 1.35, 0.25) - eye).normalize();
+        yaw = aim.z.atan2(aim.x);
+        pitch = aim.y.asin();
+    }
     let mut speed = 3.0f32;
     let mut material = 3u16;
     let materials = MaterialRegistry::sandbox();
@@ -442,8 +457,12 @@ async fn run() {
     let mut reference = false;
     let mut terrain_lod = false;
     let mut lod_anchor: Option<[f32; 2]> = None;
-    let mut streaming = true;
-    let mut brush = gigavox::SUBUNITS.trailing_zeros();
+    let mut streaming = !water_demo;
+    let mut brush = if water_demo {
+        3
+    } else {
+        gigavox::SUBUNITS.trailing_zeros()
+    };
     let mut snap = 0u32;
     let mut aligned = true;
     let can_uncap = caps.present_modes.contains(&wgpu::PresentMode::Immediate);
@@ -459,8 +478,8 @@ async fn run() {
     let mut gui_renderer = egui_wgpu::Renderer::new(&device, config.format, None, 1);
     let mut menu = tool_menu::Menu::default();
     menu.particles = true;
-    menu.spring = true;
-    let mut fluid = fluid::Fluid::default();
+    menu.spring = !water_demo;
+
     let mut fluid_time = 0.;
     let mut fluid_ms = 0.;
     let mut spraying = false;
@@ -561,7 +580,7 @@ async fn run() {
                                 KeyCode::F10 => {active_exhibit=(active_exhibit+1)%exhibits.len();println!("Selected {}: {} ({}^3); F7 visits",active_exhibit+1,names[active_exhibit],edges[active_exhibit]);},
                                 KeyCode::F5 => {requested_tiles=(requested_tiles-2).max(2);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
                                 KeyCode::F6 => {requested_tiles=(requested_tiles+2).min(MAX_TILES);println!("Requested window: {requested_tiles} x {requested_tiles} tiles");},
-                                KeyCode::F4 => {streaming=!streaming;println!("Streaming: {streaming}; an integration already started will finish");},
+                                KeyCode::F4 if !water_demo => {streaming=!streaming;println!("Streaming: {streaming}; an integration already started will finish");},
                                 KeyCode::F3 => { reference=!reference; println!("Traversal: {}",if reference {"per-cell reference"} else {"hierarchical"}); },
                                 KeyCode::KeyZ => brush=brush.saturating_sub(1),
                                 KeyCode::KeyX => brush=(brush+1).min(gigavox::ROOT_LEVEL),
@@ -772,7 +791,8 @@ async fn run() {
                                     let grass = gigavox::meadow::origin();
                                     grass_dirty |= did_detach || (0..3).all(|a| hi[a]>grass[a] && origin[a]<grass[a]+gigavox::meadow::EDGE as i64);
                                     water_dirty |= did_detach;
-                                    save_dirty = true;
+                                    fluid.terrain_changed();
+                                    save_dirty = !water_demo;
                                     let pool_min = ravine::SPRING;
                                     let pool_edge = brook::CELL * brook::EDGE as i64;
                                     water_dirty |= (0..3).all(|axis| hi[axis] > pool_min[axis] && origin[axis] < pool_min[axis] + pool_edge);
@@ -957,6 +977,7 @@ async fn run() {
                             ]});
                             window_min=upload.next;tiles=upload.tiles;nodes=upload.prepared.nodes;
                             let p=upload.prepared;
+                            fluid.terrain_changed();
                             println!("Stream published: retained {}, departed {}; worker replay {:.2} ms, plan {:.2} ms, encode {:.2} ms, merge/recount {:.2} ms; {} upload frames, max batch CPU {:.2} ms; handoff {:.2} ms elapsed; node upload {} B, pages {} B",p.retained,p.departing,p.replay_ms,p.plan_ms,p.encode_ms,p.merge_ms,upload.frames,upload.max_batch_ms,upload.start.elapsed().as_secs_f64()*1000.0,upload.node_bytes,pool.pages.len()*4);
                             println!("Resident window moved to {window_min:?}; {tiles} x {tiles} tiles; {} roots; {} used bytes; {} reserved node bytes; {} journal tiles",pool.active(),pool.bytes(),arena_words*4,journal.len());
                         }else{uploading=Some(upload);}
@@ -986,7 +1007,7 @@ async fn run() {
                     let right=forward.cross(Vec3::Y).normalize();
                     let up=right.cross(forward);
                     let handoff=integrating.is_some()||uploading.is_some();
-                    let grass_visible = in_window([0,-1],window_min,tiles);
+                    let grass_visible = !water_demo && in_window([0,-1],window_min,tiles);
                     let water_visible = in_window([0,0],window_min,tiles);
                     if !captured || !free {
                         if let Some(index) = held_body.take() { bodies[index].grabbed = None; }
@@ -1036,8 +1057,9 @@ async fn run() {
                             }
                             if steps>0 || !previous_solver {
                                 if steps>0 {fluid_ms=begin.elapsed().as_secs_f32()*1000./steps as f32;}
-                                let mesh=fluid.mesh(&world);
-                                queue.write_buffer(&object_buffer,(water_offset*4) as u64,bytemuck::cast_slice(mesh.words()));
+                                if let Some(mesh)=fluid.take_mesh(&world,!previous_solver) {
+                                    queue.write_buffer(&object_buffer,(water_offset*4) as u64,bytemuck::cast_slice(mesh.words()));
+                                }
                             }
                         }else if water_visible {
                             if water_dirty || previous_solver {
@@ -1105,7 +1127,7 @@ async fn run() {
                     data[LIGHT_OFFSET]=sun_direction(sun_azimuth,elevations[sun_elevation]).extend((grass_slot+1+bodies.len()) as f32).to_array();
                     data[LIGHT_OFFSET+1]=[shadow_ranges[shadow_level]*TERRAIN_SCALE,ao_counts[ao_level] as f32,2.0*TERRAIN_SCALE,0.75];
                     data[LIGHT_OFFSET+2]=[lamp_emission[0],lamp_emission[1],lamp_emission[2],0.0];
-                    data[LIGHT_OFFSET+3]=[lamp_color[0],lamp_color[1],lamp_color[2],0.0];
+                    data[LIGHT_OFFSET+3]=[lamp_color[0],lamp_color[1],lamp_color[2],water_slot as f32];
                     let region_metres = gigavox::EDGE as f32 / TERRAIN_SCALE;
                     let anchor = lod_anchor.get_or_insert([f32::INFINITY; 2]);
                     for (value, coordinate) in anchor.iter_mut().zip([eye.x, eye.z]) {
@@ -1145,6 +1167,7 @@ async fn run() {
                     match action {
                         Some(tool_menu::Action::Key(key))=>{command!(key);release(&window);captured=false;},
                         Some(tool_menu::Action::Capture)=>{free=true;captured=capture(&window);},
+                        Some(tool_menu::Action::Save) if water_demo=>{println!("The water demo is temporary");},
                         Some(tool_menu::Action::Save)=>{save_dirty=!save_terrain(&save_path,&saved_journal);},
                         Some(tool_menu::Action::Clear)=>{fluid=fluid::Fluid::default();},
                         Some(tool_menu::Action::Quit)=>target.exit(),
