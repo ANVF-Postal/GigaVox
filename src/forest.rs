@@ -2,8 +2,6 @@
 use crate::{terrain, Material, Position, World, SUBUNITS};
 use glam::DVec3;
 
-pub const POOL_EDGE: usize = 16;
-pub const POOL_CELL: i64 = SUBUNITS / 2;
 pub const LOG_EDGE: usize = 16;
 
 fn anchor(x: i64, z: i64) -> Position {
