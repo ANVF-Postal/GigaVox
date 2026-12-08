@@ -234,3 +234,9 @@ The viewer now runs water on a sparse 25 cm volume and velocity grid. Flux trans
 This is an early field model. The boundary is approximated at grid-cell scale, and the current flux rule needs tuning against observed creeks and waves. The GPU object cache is still bounded by its binding size. Measure the new simulation and render timings at a large pool before treating the 32,000 L limit as an interactive performance target.
 
 A release benchmark of a 20,000 L pool measured a 9.3 ms field step and 6.3 ms CPU surface build on the cloud CPU. These are separate measurements and exclude GPU rendering. The field test retained 19,998.9 L after 120 steps, a 1.1 L rounding drift. Terrain is treated as solid at 25 cm cell scale. Moving rigid bodies currently receive buoyancy from the field but do not displace its cells.
+
+### Bounded field cells and spillway flow
+
+The first volume-field build allowed injection to store multiple cells of water in one cell while the renderer displayed only one. Its directional flux also accepted incompatible simultaneous inflows, and added extra velocity from pressure differences. Concentrated pours could therefore pile up invisibly and erupt into narrow streams. Injection now fills nearby open cells, transfers respect each destination's remaining capacity, and advected velocity is bounded. The dam and concentrated-pour tests check conservation and cell bounds.
+
+On the same 20,000 L release pool benchmark, median field-step timing was about 2.2 ms and surface construction about 1.7 ms on the cloud CPU. This is a synthetic pool and excludes GPU rendering and interactive frame pacing. Quarter-metre boundary resolution can still obstruct fine channels in the terrain.

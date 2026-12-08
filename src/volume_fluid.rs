@@ -68,15 +68,28 @@ impl VolumeFluid {
         self.cells.clear();
     }
     fn add(&mut self, world: &World, p: Vec3, velocity: Vec3, volume: f32) {
-        if self.litres() >= CAPACITY_LITRES {
-            return;
-        }
-        let q = coord(p);
-        if open(world, q) && (self.cells.contains_key(&q) || self.cells.len() < MAX_CELLS) {
-            let added = volume.min((CAPACITY_LITRES - self.litres()).max(0.) / CELL_LITRES);
-            let c = self.cells.entry(q).or_default();
-            c.velocity = (c.velocity * c.volume + velocity * added) / (c.volume + added).max(1e-6);
-            c.volume += added;
+        let mut remaining = volume.min((CAPACITY_LITRES - self.litres()).max(0.) / CELL_LITRES);
+        let source = coord(p);
+        // A nozzle can deposit several cells' worth in one tick. Spread its
+        // volume into available neighbours instead of storing hidden pressure.
+        let mut candidates = vec![source];
+        let mut index = 0;
+        while remaining > 1e-6 && index < candidates.len() && index < 64 {
+            let q = candidates[index];
+            index += 1;
+            if !open(world, q) { continue; }
+            if self.cells.contains_key(&q) || self.cells.len() < MAX_CELLS {
+                let c = self.cells.entry(q).or_default();
+                let added = remaining.min((1. - c.volume).max(0.));
+                c.velocity = (c.velocity * c.volume + velocity * added)
+                    / (c.volume + added).max(1e-6);
+                c.volume += added;
+                remaining -= added;
+            }
+            for d in DIRECTIONS {
+                let next = q + d;
+                if !candidates.contains(&next) { candidates.push(next); }
+            }
         }
     }
     pub fn emit(&mut self, world: &World, p: Vec3, v: Vec3, count: usize) {
@@ -111,52 +124,53 @@ impl VolumeFluid {
         }
     }
     pub fn step(&mut self, world: &World, _bodies: &[Body]) {
-        let mut changes: HashMap<IVec3, (f32, Vec3)> = HashMap::new();
+        struct Transfer { from: IVec3, to: IVec3, volume: f32, velocity: Vec3 }
+        let mut transfers = Vec::new();
         let mut passable = HashMap::new();
         let mut keys: Vec<_> = self.cells.keys().copied().collect();
         keys.sort_unstable_by_key(|q| (q.y, q.z, q.x));
         for q in keys {
             let c = self.cells[&q];
-            if c.volume <= 1e-5 {
-                continue;
-            }
+            if c.volume < 0.001 { continue; }
             let mut remaining = c.volume;
-            let velocity = c.velocity + Vec3::NEG_Y * 9.81 * DT;
+            let velocity = (c.velocity + Vec3::NEG_Y * 9.81 * DT).clamp_length_max(3.);
             for d in DIRECTIONS {
                 let next = q + d;
-                if !*passable.entry(next).or_insert_with(|| open(world, next)) {
-                    continue;
-                }
+                if !*passable.entry(next).or_insert_with(|| open(world, next)) { continue; }
                 let neighbor = self.cells.get(&next).map_or(0., |c| c.volume);
-                let head = if d.y < 0 {
-                    1. + c.volume - neighbor
-                } else if d.y > 0 {
-                    c.volume - neighbor - 1.
-                } else {
-                    c.volume - neighbor
-                };
-                let advection = velocity.dot(d.as_vec3()) * DT / WIDTH;
-                let flux = ((head * 0.12 + advection * 0.25).max(0.) * c.volume)
-                    .min(remaining)
-                    .min((1. - neighbor).max(0.) * 0.5);
-                if flux <= 1e-6 {
-                    continue;
-                }
-                remaining -= flux;
-                changes.entry(q).or_default().0 -= flux;
-                let target = changes.entry(next).or_default();
-                target.0 += flux;
-                target.1 += (velocity + d.as_vec3() * head.max(0.) * 0.4) * flux;
+                let head = if d.y < 0 { c.volume + 1. - neighbor }
+                    else if d.y > 0 { c.volume - neighbor - 1. }
+                    else { c.volume - neighbor };
+                let drift = velocity.dot(d.as_vec3()) * DT / WIDTH;
+                let amount = (head * 0.12 + drift * 0.1).max(0.)
+                    .min(remaining).min((1. - neighbor).max(0.));
+                if amount < 1e-5 { continue; }
+                remaining -= amount;
+                transfers.push(Transfer { from: q, to: next, volume: amount, velocity });
             }
+        }
+        // Many source cells can feed one destination. Scale their proposals
+        // together so the destination never exceeds one cell of volume.
+        let mut requested = HashMap::<IVec3, f32>::new();
+        for t in &transfers { *requested.entry(t.to).or_default() += t.volume; }
+        let mut changes = HashMap::<IVec3, (f32, Vec3)>::new();
+        for t in transfers {
+            let existing = self.cells.get(&t.to).map_or(0., |c| c.volume);
+            let scale = ((1. - existing).max(0.) / requested[&t.to]).min(1.);
+            let amount = t.volume * scale;
+            changes.entry(t.from).or_default().0 -= amount;
+            let target = changes.entry(t.to).or_default();
+            target.0 += amount;
+            target.1 += t.velocity * amount;
         }
         for (q, (delta, momentum)) in changes {
             let c = self.cells.entry(q).or_default();
-            let old = c.volume;
-            c.volume = (old + delta).max(0.);
+            let before = c.volume;
+            c.volume = (before + delta).clamp(0., 1.);
             if delta > 0. {
-                c.velocity = (c.velocity * old + momentum) / c.volume.max(1e-6);
+                c.velocity = (c.velocity * before + momentum) / c.volume.max(1e-6);
             }
-            c.velocity *= 0.98;
+            c.velocity = (c.velocity * 0.9).clamp_length_max(3.);
         }
         self.cells.retain(|_, c| c.volume > 0.);
     }
@@ -241,6 +255,21 @@ impl WaterSample for VolumeFluid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn concentrated_pour_stays_bounded_and_conserves_volume() {
+        let mut world = World::default();
+        world.fill_box([-32, 0, -32], [32, 16, 32], 3);
+        let mut water = VolumeFluid::default();
+        let source = Vec3::new(0.5, 3., 0.5);
+        for _ in 0..128 { water.emit(&world, source, Vec3::ZERO, 1); }
+        let initial = water.litres();
+        assert!((initial - 250.).abs() < 0.01);
+        for _ in 0..360 { water.step(&world, &[]); }
+        assert!((water.litres() - initial).abs() < 0.5, "{}", water.litres());
+        assert!(water.cells.values().all(|c| c.volume <= 1.00001));
+        assert!(water.cells.values().all(|c| c.velocity.length() <= 3.00001));
+    }
 
     #[test]
     fn dam_preserves_volume_and_drains_after_gate_cut() {
