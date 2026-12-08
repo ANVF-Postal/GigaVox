@@ -240,3 +240,7 @@ A release benchmark of a 20,000 L pool measured a 9.3 ms field step and 6.3 ms C
 The first volume-field build allowed injection to store multiple cells of water in one cell while the renderer displayed only one. Its directional flux also accepted incompatible simultaneous inflows, and added extra velocity from pressure differences. Concentrated pours could therefore pile up invisibly and erupt into narrow streams. Injection now fills nearby open cells, transfers respect each destination's remaining capacity, and advected velocity is bounded. The dam and concentrated-pour tests check conservation and cell bounds.
 
 On the same 20,000 L release pool benchmark, median field-step timing was about 2.2 ms and surface construction about 1.7 ms on the cloud CPU. This is a synthetic pool and excludes GPU rendering and interactive frame pacing. Quarter-metre boundary resolution can still obstruct fine channels in the terrain.
+
+### Water surface axis correction
+
+The volume renderer filled each 4³ render brick by its flat array index. That fills slices along the Z axis, producing the parallel bars visible at the spring. The occupancy order now fills complete horizontal X-Z layers from the bottom up. A regression test samples every fine voxel of a half-full cell and requires two complete lower layers.

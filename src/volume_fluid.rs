@@ -209,8 +209,14 @@ impl VolumeFluid {
             let occupied = (c.volume.min(1.) * 64.).round() as usize;
             if occupied == 0 || !open(world, q) { continue; }
             let mut colors = [0u32; 64];
-            for i in 0..occupied {
-                colors[i] = 0xffa78336;
+            for y in 0..4 {
+                for z in 0..4 {
+                    for x in 0..4 {
+                        if y * 16 + z * 4 + x < occupied {
+                            colors[x + 4 * y + 16 * z] = 0xffa78336;
+                        }
+                    }
+                }
             }
             bricks.push(((q-min).as_uvec3().to_array().map(|n| n as usize), colors));
         }
@@ -255,6 +261,20 @@ impl WaterSample for VolumeFluid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn half_full_cell_renders_as_two_complete_horizontal_layers() {
+        let world = World::default();
+        let mut water = VolumeFluid::default();
+        let q = IVec3::new(0, 8, 0);
+        water.cells.insert(q, Cell { volume: 0.5, velocity: Vec3::ZERO });
+        let (origin, _, mesh) = water.render_surface(&world);
+        assert_eq!(origin, Vec3::new(0., 2., 0.));
+        for y in 0..4 { for z in 0..4 { for x in 0..4 {
+            let color = mesh.sample([x, y, z], 1).unwrap().0;
+            assert_eq!(color != 0, y < 2, "({x}, {y}, {z})");
+        }}}
+    }
 
     #[test]
     fn concentrated_pour_stays_bounded_and_conserves_volume() {
