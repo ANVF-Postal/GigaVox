@@ -12,7 +12,7 @@ use std::collections::HashMap;
 pub const ORIGIN: Vec3 = Vec3::new(-32., 0., -32.);
 pub const EDGE: usize = 64 * SUBUNITS as usize;
 pub const DT: f32 = 1. / 120.;
-pub const LIMIT: usize = 4096;
+pub const LIMIT: usize = 16_384;
 const DX: f32 = 0.25;
 const REST_VOLUME: f32 = DX * DX * DX / 8.;
 pub const CAPACITY_LITRES: f32 = LIMIT as f32 * REST_VOLUME * 1000.;
@@ -587,11 +587,11 @@ mod tests {
     fn compact_liquid_timing() {
         use std::time::Instant;
         let mut world = World::default();
-        world.fill_box([-64, 0, -64], [64, 16, 64], 3);
+        world.fill_box([-128, 0, -128], [192, 16, 192], 3);
         let mut fluid = Fluid::default();
-        for z in 0..16 {
+        for z in 0..32 {
             for y in 8..24 {
-                for x in 0..16 {
+                for x in 0..32 {
                     fluid.add(
                         (Vec3::new(x as f32, y as f32, z as f32) + Vec3::splat(0.5)) * SPACING,
                         Vec3::ZERO,
@@ -613,7 +613,7 @@ mod tests {
         meshes.sort();
         eprintln!("surface median {:?}, p95 {:?}", meshes[45], meshes[85]);
         eprintln!(
-            "4096 parcels: median {:?}, p95 {:?}",
+            "{LIMIT} parcels: median {:?}, p95 {:?}",
             timings[45], timings[85]
         );
         assert_eq!(fluid.count(), LIMIT);
