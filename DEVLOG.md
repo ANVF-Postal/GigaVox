@@ -214,3 +214,9 @@ Validated the release viewer on software Vulkan by clicking the gate with the 50
 A moving spray parcel now mobilizes resting water once on impact. Discharge outlets are sampled before withdrawals, and both discharge and lateral leveling draw from the free surface of each connected column. Interior water stays supported. Shoreline filling starts near the excess water and favors pockets along the bank. Submerged active water dissipates motion as it returns to rest.
 
 To reproduce, use `--water-demo` and leave the gate intact. Add a short burst into the upstream pool, then hold the spray until water spills over the gate. Release the mouse and watch the pool settle at the sill. Release tests sample the rendered pool during a small addition, check the local shoreline response, and verify conservation and rest after overtopping. A separate test runs the ravine spring for four simulated seconds, checks that it reaches the lower bed, then shuts off the source and verifies all 937.5 L settle.
+
+### Continuous liquid and voxel surface rendering
+
+The viewer now uses a position-based fluid solver for spray, running water and pools. Equal-mass parcels exchange pressure corrections over a 25 cm neighbourhood, followed by viscosity and terrain/body contacts. The CPU samples a density field at terrain resolution for the GPU raycaster. The same simulation runs in the ravine and in the isolated `--water-demo` channel. The older voxel-pooling implementation is preserved in `voxel_matter.rs` as a potential basis for powder. The grid brook and its menu switch have been removed.
+
+Run `cargo test --release --lib fluid::tests` for the dam, jet-impact and right-angle channel tests. The bend test compares the downstream velocity of the original water against an unforced control. Try `cargo run --release --bin viewer -- --water-demo` to cut the gate and spray the receiving pool.

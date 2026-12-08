@@ -28,7 +28,7 @@ use gigavox::material::MaterialRegistry;
 use gigavox::ravine::generate as generate_region;
 use gigavox::residency::{generate_incoming, in_window, record_edit, terrain_height, EditJournal};
 use gigavox::volume::{Bounds, ReadVolume};
-use gigavox::{brook, forest, ravine, rigid, World};
+use gigavox::{forest, ravine, rigid, World};
 use player::{Player, Terrain};
 use winit::{
     event::{ElementState, Event, WindowEvent},
@@ -251,13 +251,10 @@ async fn run() {
         );
     }
     let water_slot = exhibits.len();
-    let mut water = brook::Brook::new();
-    let mut water_dirty = true;
     let water_offset = object_data.len();
-    let water_capacity = brook::Brook::max_mesh_words().max(fluid::MESH_WORDS);
+    let water_capacity = fluid::MESH_WORDS;
     object_data.resize(water_offset + water_capacity, 0);
 
-    let mut water_clock = 0.0;
     let grass_slot = water_slot + 1;
     let grass_capacity = MicroTree::build(
         gigavox::meadow::EDGE,
@@ -477,14 +474,12 @@ async fn run() {
     );
     let mut gui_renderer = egui_wgpu::Renderer::new(&device, config.format, None, 1);
     let mut menu = tool_menu::Menu::default();
-    menu.particles = true;
     menu.spring = !water_demo;
 
     let mut fluid_time = 0.;
     let mut fluid_ms = 0.;
     let mut spraying = false;
     let mut cursor = Vec3::new(config.width as f32 * 0.5, config.height as f32 * 0.5, 0.);
-    let mut previous_solver = true;
     events.run(move |event, target| {
         macro_rules! command { ($key:expr) => {{ let key=$key; match key {
                                 KeyCode::Escape => {
@@ -790,12 +785,7 @@ async fn run() {
                                     body_end = next_body_offset;
                                     let grass = gigavox::meadow::origin();
                                     grass_dirty |= did_detach || (0..3).all(|a| hi[a]>grass[a] && origin[a]<grass[a]+gigavox::meadow::EDGE as i64);
-                                    water_dirty |= did_detach;
-                                    fluid.terrain_changed();
                                     save_dirty = !water_demo;
-                                    let pool_min = ravine::SPRING;
-                                    let pool_edge = brook::CELL * brook::EDGE as i64;
-                                    water_dirty |= (0..3).all(|axis| hi[axis] > pool_min[axis] && origin[axis] < pool_min[axis] + pool_edge);
                                     edit_bytes=0;
                                     if grew {
                                         queue.write_buffer(&grid,0,bytemuck::cast_slice(&pool.cells));
@@ -977,7 +967,6 @@ async fn run() {
                             ]});
                             window_min=upload.next;tiles=upload.tiles;nodes=upload.prepared.nodes;
                             let p=upload.prepared;
-                            fluid.terrain_changed();
                             println!("Stream published: retained {}, departed {}; worker replay {:.2} ms, plan {:.2} ms, encode {:.2} ms, merge/recount {:.2} ms; {} upload frames, max batch CPU {:.2} ms; handoff {:.2} ms elapsed; node upload {} B, pages {} B",p.retained,p.departing,p.replay_ms,p.plan_ms,p.encode_ms,p.merge_ms,upload.frames,upload.max_batch_ms,upload.start.elapsed().as_secs_f64()*1000.0,upload.node_bytes,pool.pages.len()*4);
                             println!("Resident window moved to {window_min:?}; {tiles} x {tiles} tiles; {} roots; {} used bytes; {} reserved node bytes; {} journal tiles",pool.active(),pool.bytes(),arena_words*4,journal.len());
                         }else{uploading=Some(upload);}
@@ -1008,7 +997,6 @@ async fn run() {
                     let up=right.cross(forward);
                     let handoff=integrating.is_some()||uploading.is_some();
                     let grass_visible = !water_demo && in_window([0,-1],window_min,tiles);
-                    let water_visible = in_window([0,0],window_min,tiles);
                     if !captured || !free {
                         if let Some(index) = held_body.take() { bodies[index].grabbed = None; }
                     }
@@ -1040,46 +1028,28 @@ async fn run() {
                             }
                             grass_dirty = false;
                         }
-                        if menu.particles {
-                            fluid_time=(fluid_time+dt).min(4.*fluid::DT);
-                            let begin=Instant::now();
-                            let mut steps=0;
-                            let aim=aim_direction(forward,cursor,&config,captured);
-                            while fluid_time>=fluid::DT {
-                                if menu.spring && fluid.count()<fluid::LIMIT/2 {fluid.emit(&world,Vec3::new(0.2,10.85,4.),Vec3::new(1.8,0.,0.),1);}
-                                if spraying && free && (captured || !gui.is_pointer_over_area()) {
-                                    let start=eye+aim*0.16;
-                                    if picking::pick_window(&world,eye*TERRAIN_SCALE,aim,0.16*TERRAIN_SCALE,window_min,tiles).is_none(){
-                                        fluid.emit(&world,start,aim*6.5,3);
-                                    }
-                                }
-                                fluid.step(&world);steps+=1;fluid_time-=fluid::DT;
-                            }
-                            if steps>0 || !previous_solver {
-                                if steps>0 {fluid_ms=begin.elapsed().as_secs_f32()*1000./steps as f32;}
-                                if let Some(mesh)=fluid.take_mesh(&world,!previous_solver) {
-                                    queue.write_buffer(&object_buffer,(water_offset*4) as u64,bytemuck::cast_slice(mesh.words()));
+                        fluid_time=(fluid_time+dt).min(4.*fluid::DT);
+                        let begin=Instant::now();
+                        let mut steps=0;
+                        let aim=aim_direction(forward,cursor,&config,captured);
+                        while fluid_time>=fluid::DT {
+                            if menu.spring && fluid.count()<fluid::LIMIT/2 {fluid.emit(&world,Vec3::new(0.2,10.85,4.),Vec3::new(1.8,0.,0.),1);}
+                            if spraying && free && (captured || !gui.is_pointer_over_area()) {
+                                let start=eye+aim*0.16;
+                                if picking::pick_window(&world,eye*TERRAIN_SCALE,aim,0.16*TERRAIN_SCALE,window_min,tiles).is_none(){
+                                    fluid.emit(&world,start,aim*6.5,3);
                                 }
                             }
-                        }else if water_visible {
-                            if water_dirty || previous_solver {
-                                water.refresh_terrain(&world);
-                                water_dirty = false;
-                            }
-                            water_clock += f64::from(dt);
-                            while water_clock >= 0.1 {
-                                water.refresh_bodies(&bodies);
-                                water.tick();
-                                for body in &mut bodies {body.apply_water(&water,0.1);}
-                                water_clock -= 0.1;
-                            }
-                            if let Some(mesh) = water.take_mesh() {
-                                assert!(mesh.words().len() <= water_capacity);
-                                queue.write_buffer(&object_buffer, (water_offset * 4) as u64, bytemuck::cast_slice(mesh.words()));
-                            }
+                            fluid.step(&world,&bodies);
+                            for body in &mut bodies {body.apply_water(&fluid,f64::from(fluid::DT));}
+                            steps+=1;fluid_time-=fluid::DT;
+                        }
+                        if steps>0 {
+                            fluid_ms=begin.elapsed().as_secs_f32()*1000./steps as f32;
+                            let mesh=fluid.mesh(&world);
+                            queue.write_buffer(&object_buffer,(water_offset*4) as u64,bytemuck::cast_slice(mesh.words()));
                         }
                     }
-                    if !handoff {previous_solver=menu.particles;}
                     let editing=!handoff && (detail==0 || !show_exhibit);
                     let reach = if player.is_some() { WALK_REACH_M } else if terrain_lod && !reference { 24.0 } else { FLY_REACH_M };
                     let aim=aim_direction(forward,cursor,&config,captured);
@@ -1106,7 +1076,7 @@ async fn run() {
                     }
                     for (slot, origin, edge, pitch, offset, visible) in [
                         (grass_slot, forest::metres(gigavox::meadow::origin()), gigavox::meadow::EDGE, 16.0, grass_base + (start.elapsed().as_millis() as usize / 220 % gigavox::meadow::FRAMES)*grass_capacity, grass_visible),
-                        (water_slot, if menu.particles {fluid::ORIGIN.as_dvec3()}else{forest::metres(ravine::SPRING)}, if menu.particles{fluid::EDGE}else{brook::EDGE}, if menu.particles {TERRAIN_SCALE}else{4.0}, water_offset, menu.particles || water_visible),
+                        (water_slot, fluid::ORIGIN.as_dvec3(), fluid::EDGE, TERRAIN_SCALE, water_offset, fluid.count()>0),
                     ] {
                         let j = 6 + slot * 4;
                         data[j] = (origin.as_vec3() * TERRAIN_SCALE).extend(if visible { pitch / TERRAIN_SCALE } else { 0.0 }).to_array();

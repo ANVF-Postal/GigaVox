@@ -17,7 +17,7 @@ pub mod forest;
 pub mod fluid;
 pub mod meadow;
 pub mod ravine;
-pub mod brook;
+pub mod voxel_matter;
 pub mod rigid;
 pub mod detachment;
 pub mod forest_sim;

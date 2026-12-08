@@ -324,14 +324,15 @@ impl Body {
         Some(result)
     }
 
-    pub fn apply_water(&mut self, water: &crate::brook::Brook, dt: f64) {
+    pub fn apply_water(&mut self, water: &crate::fluid::Fluid, dt: f64) {
+        if water.count() == 0 {
+            return;
+        }
         let mut change = DVec3::ZERO;
         let mut torque = DVec3::ZERO;
         let pose = self.object.pose();
         let bounds = self.object.world_bounds();
-        let lo = DVec3::from_array(crate::ravine::SPRING.map(|v| v as f64)) / PITCH;
-        let hi = lo + DVec3::splat((crate::brook::EDGE as i64 * crate::brook::CELL) as f64 / PITCH);
-        if bounds.min.cmpge(hi).any() || bounds.max.cmple(lo).any() {
+        if !water.overlaps(bounds) {
             return;
         }
         for leaf in &self.local_leaves {

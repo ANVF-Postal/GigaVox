@@ -10,7 +10,6 @@ pub enum Tool {
 #[derive(Default)]
 pub struct Menu {
     pub tool: Tool,
-    pub particles: bool,
     pub spring: bool,
     page: usize,
 }
@@ -53,12 +52,7 @@ impl Menu {
                     0 => {
                         ui.horizontal(|ui| {
                             ui.selectable_value(&mut self.tool, Tool::Chisel, "Chisel");
-                            if ui
-                                .selectable_value(&mut self.tool, Tool::Spray, "Spray water")
-                                .clicked()
-                            {
-                                self.particles = true;
-                            }
+                            ui.selectable_value(&mut self.tool, Tool::Spray, "Spray water");
                         });
                         if self.tool == Tool::Chisel {
                             egui::ComboBox::from_label("Material")
@@ -83,27 +77,16 @@ impl Menu {
                         }
                     }
                     1 => {
-                        ui.horizontal(|ui| {
-                            ui.selectable_value(&mut self.particles, true, "MLS-MPM");
-                            if ui
-                                .selectable_value(&mut self.particles, false, "Grid brook")
-                                .clicked()
-                            {
-                                self.tool = Tool::Chisel;
-                            }
-                        });
-                        if self.particles {
-                            ui.checkbox(&mut self.spring, "Spring source");
-                            ui.label(format!(
-                                "{litres:.1} / {:.0} L    {ms:.2} ms / physics step",
-                                gigavox::fluid::CAPACITY_LITRES
-                            ));
-                            if litres >= gigavox::fluid::CAPACITY_LITRES {
-                                ui.label("Particle budget reached");
-                            }
-                            if ui.button("Clear particle water").clicked() {
-                                action = Some(Action::Clear);
-                            }
+                        ui.checkbox(&mut self.spring, "Spring source");
+                        ui.label(format!(
+                            "{litres:.1} / {:.0} L    {ms:.2} ms / physics step",
+                            gigavox::fluid::CAPACITY_LITRES
+                        ));
+                        if litres >= gigavox::fluid::CAPACITY_LITRES {
+                            ui.label("Particle budget reached");
+                        }
+                        if ui.button("Clear particle water").clicked() {
+                            action = Some(Action::Clear);
                         }
                     }
                     _ => {
