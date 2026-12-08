@@ -252,9 +252,6 @@ async fn run() {
     }
     let water_slot = exhibits.len();
     let water_offset = object_data.len();
-    let water_capacity = fluid::MESH_WORDS;
-    object_data.resize(water_offset + water_capacity, 0);
-
     let grass_slot = water_slot + 1;
     let grass_capacity = MicroTree::build(
         gigavox::meadow::EDGE,
@@ -262,8 +259,13 @@ async fn run() {
     )
     .words()
     .len();
+    let grass_words = gigavox::meadow::FRAMES * grass_capacity;
+    let water_capacity = fluid::MESH_WORDS.min(
+        max_arena_words.min(1 << 24).saturating_sub(water_offset + grass_words),
+    );
+    object_data.resize(water_offset + water_capacity, 0);
     let grass_base = object_data.len();
-    object_data.resize(grass_base + gigavox::meadow::FRAMES * grass_capacity, 0);
+    object_data.resize(grass_base + grass_words, 0);
     let mut grass_dirty = true;
     let body_base = object_data.len();
     let mut body_end = body_base;
@@ -1047,7 +1049,11 @@ async fn run() {
                             fluid_ms=begin.elapsed().as_secs_f32()*1000./steps as f32;
                             let (origin,edge,mesh)=fluid.render_surface(&world);
                             water_origin=origin;water_edge=edge;
-                            queue.write_buffer(&object_buffer,(water_offset*4) as u64,bytemuck::cast_slice(mesh.words()));
+                            if mesh.words().len() <= water_capacity {
+                                queue.write_buffer(&object_buffer,(water_offset*4) as u64,bytemuck::cast_slice(mesh.words()));
+                            } else {
+                                eprintln!("Water surface exceeds GPU cache capacity; rendering previous surface");
+                            }
                         }
                     }
                     let editing=!handoff && (detail==0 || !show_exhibit);
