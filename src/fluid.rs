@@ -204,7 +204,8 @@ impl Fluid {
                 if row * row + col * col > 5 || self.count() == LIMIT {
                     continue;
                 }
-                let offset = nozzle + (right * row as f32 + disc_up * col as f32) * SPACING
+                let offset = nozzle
+                    + (right * row as f32 + disc_up * col as f32) * SPACING
                     + direction * self.jet_travel;
                 // Check each outlet independently where the wide nozzle meets a bank.
                 let steps = (offset.length() * SUBUNITS as f32 * 2.).ceil() as usize;
@@ -734,5 +735,17 @@ mod tests {
         }
         assert!(peak > 0.3, "downstream resident velocity {peak}");
         assert_eq!(water.count(), original + 8);
+    }
+}
+
+impl crate::volume_fluid::WaterSample for Fluid {
+    fn count(&self) -> usize {
+        self.count()
+    }
+    fn overlaps(&self, bounds: Aabb) -> bool {
+        self.overlaps(bounds)
+    }
+    fn water_at(&self, position: DVec3) -> (f64, DVec3) {
+        self.water_at(position)
     }
 }

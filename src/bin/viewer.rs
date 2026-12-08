@@ -1,11 +1,14 @@
 #[path = "../tool_menu.rs"]
 mod tool_menu;
-use gigavox::fluid;
 use gigavox::{
     artistry::{self, Natural},
     micro_demo,
     micro_tree::MicroTree,
     objects::{ObjectHit, Pose, VoxelObject},
+};
+use gigavox::{
+    fluid,
+    volume_fluid::{self, VolumeFluid},
 };
 use glam::{DQuat, DVec3, Vec3};
 use std::{collections::HashSet, sync::Arc, time::Instant};
@@ -178,9 +181,9 @@ async fn run() {
     }
     surface.configure(&device, &config);
     let (mut world, mut fluid) = if water_demo {
-        fluid::dam_demo()
+        volume_fluid::dam_demo()
     } else {
-        (initial_world(&journal), fluid::Fluid::default())
+        (initial_world(&journal), VolumeFluid::default())
     };
     let mut window_min = [-1i64, -1i64];
     let mut tiles = 4i64;
@@ -260,8 +263,10 @@ async fn run() {
     .words()
     .len();
     let grass_words = gigavox::meadow::FRAMES * grass_capacity;
-    let water_capacity = fluid::MESH_WORDS.min(
-        max_arena_words.min(1 << 24).saturating_sub(water_offset + grass_words),
+    let water_capacity = 1_200_000usize.min(
+        max_arena_words
+            .min(1 << 24)
+            .saturating_sub(water_offset + grass_words + 500_000),
     );
     object_data.resize(water_offset + water_capacity, 0);
     let grass_base = object_data.len();
@@ -1032,18 +1037,18 @@ async fn run() {
                             }
                             grass_dirty = false;
                         }
-                        fluid_time=(fluid_time+dt).min(4.*fluid::DT);
+                        fluid_time=(fluid_time+dt).min(4.*volume_fluid::DT);
                         let begin=Instant::now();
                         let mut steps=0;
                         let aim=aim_direction(forward,cursor,&config,captured);
-                        while fluid_time>=fluid::DT {
-                            if menu.spring && fluid.count()<fluid::LIMIT/2 {fluid.emit(&world,Vec3::new(0.2,10.85,4.),Vec3::new(1.8,0.,0.),1);}
+                        while fluid_time>=volume_fluid::DT {
+                            if menu.spring && fluid.litres()<volume_fluid::CAPACITY_LITRES / 2. {fluid.emit(&world,Vec3::new(0.2,10.85,4.),Vec3::new(1.8,0.,0.),1);}
                             if spraying && free && (captured || !gui.is_pointer_over_area()) {
                                 fluid.camera_jet(&world,eye,aim);
                             }
                             fluid.step(&world,&bodies);
-                            for body in &mut bodies {body.apply_water(&fluid,f64::from(fluid::DT));}
-                            steps+=1;fluid_time-=fluid::DT;
+                            for body in &mut bodies {body.apply_water(&fluid,f64::from(volume_fluid::DT));}
+                            steps+=1;fluid_time-=volume_fluid::DT;
                         }
                         if steps>0 {
                             fluid_ms=begin.elapsed().as_secs_f32()*1000./steps as f32;
@@ -1145,7 +1150,7 @@ async fn run() {
                         Some(tool_menu::Action::Capture)=>{free=true;captured=capture(&window);},
                         Some(tool_menu::Action::Save) if water_demo=>{println!("The water demo is temporary");},
                         Some(tool_menu::Action::Save)=>{save_dirty=!save_terrain(&save_path,&saved_journal);},
-                        Some(tool_menu::Action::Clear)=>{fluid=fluid::Fluid::default();},
+                        Some(tool_menu::Action::Clear)=>{fluid=VolumeFluid::default();},
                         Some(tool_menu::Action::Quit)=>target.exit(),
                         None=>{}
                     }

@@ -1,0 +1,283 @@
+//! Conservative liquid volume on a sparse quarter-metre lattice.
+//! The simulation grid and the fine voxel render grid have separate resolutions.
+use crate::{
+    fluid, micro_tree::MicroTree, objects::Aabb, rigid::Body, volume::Bounds, World, SUBUNITS,
+};
+use glam::{DVec3, IVec3, Vec3};
+use std::collections::HashMap;
+
+pub trait WaterSample {
+    fn count(&self) -> usize;
+    fn overlaps(&self, bounds: Aabb) -> bool;
+    fn water_at(&self, position: DVec3) -> (f64, DVec3);
+}
+
+pub const DT: f32 = 1. / 60.;
+const WIDTH: f32 = 0.25;
+const CELL_LITRES: f32 = WIDTH * WIDTH * WIDTH * 1000.;
+pub const CAPACITY_LITRES: f32 = 32_000.;
+const MAX_CELLS: usize = 32_768;
+const DIRECTIONS: [IVec3; 6] = [
+    IVec3::NEG_Y,
+    IVec3::X,
+    IVec3::NEG_X,
+    IVec3::Z,
+    IVec3::NEG_Z,
+    IVec3::Y,
+];
+
+#[derive(Clone, Copy, Default)]
+struct Cell {
+    volume: f32,
+    velocity: Vec3,
+}
+
+#[derive(Default)]
+pub struct VolumeFluid {
+    cells: HashMap<IVec3, Cell>,
+    jet_travel: f32,
+}
+
+fn centre(q: IVec3) -> Vec3 {
+    (q.as_vec3() + Vec3::splat(0.5)) * WIDTH
+}
+fn coord(p: Vec3) -> IVec3 {
+    (p / WIDTH).floor().as_ivec3()
+}
+fn open(world: &World, q: IVec3) -> bool {
+    let p = centre(q);
+    let local = p - fluid::ORIGIN;
+    if local.min_element() < 0. || local.max_element() >= 64. {
+        return false;
+    }
+    let lo = (q * 4).as_i64vec3();
+    let hi = lo + glam::I64Vec3::splat(4);
+    !world.intersects_solid(
+        Bounds::new(lo.to_array(), hi.to_array()).unwrap(),
+        |p, e| (0..3).all(|i| p[i] < hi[i] && p[i] + e > lo[i]),
+    )
+}
+impl VolumeFluid {
+    pub fn count(&self) -> usize {
+        (self.litres() / (CELL_LITRES / 8.)).round() as usize
+    }
+    pub fn litres(&self) -> f32 {
+        self.cells.values().map(|c| c.volume).sum::<f32>() * CELL_LITRES
+    }
+    pub fn clear(&mut self) {
+        self.cells.clear();
+    }
+    fn add(&mut self, world: &World, p: Vec3, velocity: Vec3, volume: f32) {
+        if self.litres() >= CAPACITY_LITRES {
+            return;
+        }
+        let q = coord(p);
+        if open(world, q) && (self.cells.contains_key(&q) || self.cells.len() < MAX_CELLS) {
+            let added = volume.min((CAPACITY_LITRES - self.litres()).max(0.) / CELL_LITRES);
+            let c = self.cells.entry(q).or_default();
+            c.velocity = (c.velocity * c.volume + velocity * added) / (c.volume + added).max(1e-6);
+            c.volume += added;
+        }
+    }
+    pub fn emit(&mut self, world: &World, p: Vec3, v: Vec3, count: usize) {
+        for _ in 0..count {
+            self.add(world, p, v, 0.125);
+        }
+    }
+    pub fn camera_jet(&mut self, world: &World, eye: Vec3, forward: Vec3) {
+        self.jet_travel += 6.5 * DT;
+        if self.jet_travel < 0.125 {
+            return;
+        }
+        self.jet_travel -= 0.125;
+        let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+        let up = right.cross(forward);
+        let nozzle = forward * 0.55 - up * 0.48;
+        let direction = (forward * 5. - nozzle).normalize();
+        let disc_up = right.cross(direction);
+        for y in -2i32..=2 {
+            for x in -2i32..=2 {
+                if x * x + y * y > 5 {
+                    continue;
+                }
+                let end = eye + nozzle + (right * x as f32 + disc_up * y as f32) * 0.125;
+                let steps = ((end - eye).length() * SUBUNITS as f32 * 2.).ceil() as usize;
+                if (1..=steps)
+                    .all(|i| open(world, coord(eye + (end - eye) * i as f32 / steps as f32)))
+                {
+                    self.add(world, end, direction * 6.5, 0.125);
+                }
+            }
+        }
+    }
+    pub fn step(&mut self, world: &World, _bodies: &[Body]) {
+        let mut changes: HashMap<IVec3, (f32, Vec3)> = HashMap::new();
+        let mut passable = HashMap::new();
+        let mut keys: Vec<_> = self.cells.keys().copied().collect();
+        keys.sort_unstable_by_key(|q| (q.y, q.z, q.x));
+        for q in keys {
+            let c = self.cells[&q];
+            if c.volume <= 1e-5 {
+                continue;
+            }
+            let mut remaining = c.volume;
+            let velocity = c.velocity + Vec3::NEG_Y * 9.81 * DT;
+            for d in DIRECTIONS {
+                let next = q + d;
+                if !*passable.entry(next).or_insert_with(|| open(world, next)) {
+                    continue;
+                }
+                let neighbor = self.cells.get(&next).map_or(0., |c| c.volume);
+                let head = if d.y < 0 {
+                    1. + c.volume - neighbor
+                } else if d.y > 0 {
+                    c.volume - neighbor - 1.
+                } else {
+                    c.volume - neighbor
+                };
+                let advection = velocity.dot(d.as_vec3()) * DT / WIDTH;
+                let flux = ((head * 0.12 + advection * 0.25).max(0.) * c.volume)
+                    .min(remaining)
+                    .min((1. - neighbor).max(0.) * 0.5);
+                if flux <= 1e-6 {
+                    continue;
+                }
+                remaining -= flux;
+                changes.entry(q).or_default().0 -= flux;
+                let target = changes.entry(next).or_default();
+                target.0 += flux;
+                target.1 += (velocity + d.as_vec3() * head.max(0.) * 0.4) * flux;
+            }
+        }
+        for (q, (delta, momentum)) in changes {
+            let c = self.cells.entry(q).or_default();
+            let old = c.volume;
+            c.volume = (old + delta).max(0.);
+            if delta > 0. {
+                c.velocity = (c.velocity * old + momentum) / c.volume.max(1e-6);
+            }
+            c.velocity *= 0.98;
+        }
+        self.cells.retain(|_, c| c.volume > 0.);
+    }
+    pub fn overlaps(&self, bounds: Aabb) -> bool {
+        self.cells.keys().any(|&q| {
+            let p = centre(q).as_dvec3();
+            p.cmple(bounds.max).all() && p.cmpge(bounds.min).all()
+        })
+    }
+    pub fn water_at(&self, position: DVec3) -> (f64, DVec3) {
+        self.cells
+            .get(&coord(position.as_vec3()))
+            .map_or((0., DVec3::ZERO), |c| {
+                (c.volume.min(1.) as f64, c.velocity.as_dvec3())
+            })
+    }
+    pub fn render_surface(&self, world: &World) -> (Vec3, usize, MicroTree) {
+        let min = self
+            .cells
+            .keys()
+            .copied()
+            .reduce(|a, b| a.min(b))
+            .unwrap_or(IVec3::ZERO);
+        let max = self
+            .cells
+            .keys()
+            .copied()
+            .reduce(|a, b| a.max(b))
+            .unwrap_or(min);
+        let base = min * 4;
+        let edge = (((max - min).max_element() as usize + 1) * 4)
+            .max(4)
+            .next_power_of_two();
+        let mut bricks = Vec::new();
+        for (&q, c) in &self.cells {
+            let occupied = (c.volume.min(1.) * 64.).round() as usize;
+            if occupied == 0 || !open(world, q) { continue; }
+            let mut colors = [0u32; 64];
+            for i in 0..occupied {
+                colors[i] = 0xffa78336;
+            }
+            bricks.push(((q-min).as_uvec3().to_array().map(|n| n as usize), colors));
+        }
+        (
+            base.as_vec3() / SUBUNITS as f32,
+            edge,
+            MicroTree::from_bricks(edge, bricks.into_iter()),
+        )
+    }
+}
+
+pub fn dam_demo() -> (World, VolumeFluid) {
+    let (world, _) = fluid::dam_demo();
+    let mut water = VolumeFluid::default();
+    for x in 0..4 {
+        for z in 0..2 {
+            for y in 0..2 {
+                water.add(
+                    &world,
+                    Vec3::new(x as f32 + 0.5, y as f32 + 8.5, z as f32 + 0.5) * WIDTH,
+                    Vec3::ZERO,
+                    1.,
+                );
+            }
+        }
+    }
+    (world, water)
+}
+
+impl WaterSample for VolumeFluid {
+    fn count(&self) -> usize {
+        self.count()
+    }
+    fn overlaps(&self, bounds: Aabb) -> bool {
+        self.overlaps(bounds)
+    }
+    fn water_at(&self, position: DVec3) -> (f64, DVec3) {
+        self.water_at(position)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dam_preserves_volume_and_drains_after_gate_cut() {
+        let (mut world, mut water) = dam_demo();
+        assert_eq!(water.litres(), 250.);
+        for _ in 0..120 {
+            water.step(&world, &[]);
+        }
+        assert!((water.litres() - 250.).abs() < 0.1, "{}", water.litres());
+        world.fill_box([16, 16, 0], [17, 24, 8], 0);
+        for _ in 0..240 {
+            water.step(&world, &[]);
+        }
+        assert!((water.litres() - 250.).abs() < 0.1, "{}", water.litres());
+        assert!(water.cells.iter().any(|(q, c)| q.x > 5 && c.volume > 0.01));
+    }
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use super::*;
+    #[test]
+    #[ignore = "large-pool release timing"]
+    fn large_pool_timing() {
+        let mut world = World::default();
+        world.fill_box([-64, 0, -64], [64, 16, 64], 3);
+        let mut water = VolumeFluid::default();
+        for x in 0..16 { for z in 0..16 { for y in 0..5 {
+            water.add(&world, Vec3::new(x as f32+0.5, y as f32+16.5, z as f32+0.5)*WIDTH, Vec3::ZERO, 1.);
+        }}}
+        assert_eq!(water.litres(), 20_000.);
+        let start = std::time::Instant::now();
+        for _ in 0..120 { water.step(&world, &[]); }
+        eprintln!("20k L field step: {:?}", start.elapsed()/120);
+        let start = std::time::Instant::now();
+        let (_,_,mesh) = water.render_surface(&world);
+        eprintln!("20k L surface: {:?}, {} words", start.elapsed(), mesh.words().len());
+        assert!((water.litres()-20_000.).abs() < 2., "{}", water.litres());
+    }
+}

@@ -324,7 +324,7 @@ impl Body {
         Some(result)
     }
 
-    pub fn apply_water(&mut self, water: &crate::fluid::Fluid, dt: f64) {
+    pub fn apply_water(&mut self, water: &impl crate::volume_fluid::WaterSample, dt: f64) {
         if water.count() == 0 {
             return;
         }

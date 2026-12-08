@@ -80,9 +80,9 @@ impl Menu {
                         ui.checkbox(&mut self.spring, "Spring source");
                         ui.label(format!(
                             "{litres:.1} / {:.0} L    {ms:.2} ms / physics step",
-                            gigavox::fluid::CAPACITY_LITRES
+                            gigavox::volume_fluid::CAPACITY_LITRES
                         ));
-                        if litres >= gigavox::fluid::CAPACITY_LITRES {
+                        if litres >= gigavox::volume_fluid::CAPACITY_LITRES {
                             ui.label("Particle budget reached");
                         }
                         if ui.button("Clear particle water").clicked() {

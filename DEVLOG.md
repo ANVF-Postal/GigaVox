@@ -226,3 +226,11 @@ Run `cargo test --release --lib fluid::tests` for the dam, jet-impact and right-
 The camera nozzle lays down a disc of equal-speed parcels each time the stream travels one parcel spacing. A terrain check from the eye to each outlet keeps the wide nozzle from spraying through thin walls. Slow parcels resting on narrow voxel lips can slide toward a nearby drop. The solver skips detailed boundary checks in bins with sufficient clearance. Surface reconstruction accumulates density in bricks and the raycaster receives a brick-aligned volume fitted to the water.
 
 On the release compact-water benchmark with 4,096 parcels, median solver time went from 8.02 to 6.54 ms and CPU surface construction from 6.80 to 2.52 ms. These timings cover separate operations and exclude GPU rendering. The regression tests cover connected cross-sections of the rendered jet and an isolated parcel draining off a voxel lip.
+
+### Sparse water volume experiment
+
+The viewer now runs water on a sparse 25 cm volume and velocity grid. Flux transfers are applied together, so the dam conserves its 250 L through filling and a gate cut. Spraying deposits volume and momentum into this grid. A separate voxel cache displays the filled cells at the terrain's 6.25 cm pitch. The older parcel solver remains in `fluid.rs` for comparison and regression tests. Rigid bodies sample volume and velocity through a shared water interface.
+
+This is an early field model. The boundary is approximated at grid-cell scale, and the current flux rule needs tuning against observed creeks and waves. The GPU object cache is still bounded by its binding size. Measure the new simulation and render timings at a large pool before treating the 32,000 L limit as an interactive performance target.
+
+A release benchmark of a 20,000 L pool measured a 9.3 ms field step and 6.3 ms CPU surface build on the cloud CPU. These are separate measurements and exclude GPU rendering. The field test retained 19,998.9 L after 120 steps, a 1.1 L rounding drift. Terrain is treated as solid at 25 cm cell scale. Moving rigid bodies currently receive buoyancy from the field but do not displace its cells.

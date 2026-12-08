@@ -15,6 +15,7 @@ pub mod residency;
 pub mod save;
 pub mod forest;
 pub mod fluid;
+pub mod volume_fluid;
 pub mod meadow;
 pub mod ravine;
 pub mod voxel_matter;
