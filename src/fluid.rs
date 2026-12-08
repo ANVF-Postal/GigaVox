@@ -63,7 +63,10 @@ pub struct Fluid {
     lambda: Vec<f32>,
     correction: Vec<Vec3>,
     sequence: u32,
+    jet_travel: f32,
     wet_bounds: Option<Aabb>,
+    free_flight: Vec<bool>,
+    clear_bins: HashMap<IVec3, bool>,
 }
 fn cell(p: Vec3) -> IVec3 {
     (p * SUBUNITS as f32).floor().as_ivec3()
@@ -87,6 +90,39 @@ struct Boundaries<'a> {
     bodies: Vec<(Aabb, &'a VoxelObject)>,
 }
 impl Boundaries<'_> {
+    // A transfer bin plus a one-bin halo contains a capped velocity step,
+    // both pressure corrections and the collision radius. Recheck after edits.
+    fn clear_bin(&self, bin: IVec3) -> bool {
+        let width = (DX * SUBUNITS as f32) as i64;
+        let lo = (bin - IVec3::ONE).as_i64vec3() * width;
+        let hi = lo + glam::I64Vec3::splat(3 * width);
+        let low = lo.as_dvec3() / SUBUNITS as f64;
+        let high = hi.as_dvec3() / SUBUNITS as f64;
+        !self
+            .bodies
+            .iter()
+            .any(|(b, _)| b.min.cmplt(high).all() && b.max.cmpgt(low).all())
+            && !self.terrain.intersects_solid(
+                crate::volume::Bounds::new(lo.to_array(), hi.to_array()).unwrap(),
+                |p, e| (0..3).all(|i| p[i] < hi[i] && p[i] + e > lo[i]),
+            )
+    }
+
+    fn runoff(&self, p: Vec3) -> Vec3 {
+        // Estimate the downhill tangent across one rest spacing. An isolated
+        // drop on a stair-stepped wall can then roll to the next lower tread.
+        let foot = p - Vec3::Y * (RADIUS + 0.01);
+        if !self.solid(foot) {
+            return Vec3::ZERO;
+        }
+        let mut downhill = Vec3::ZERO;
+        for d in [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z] {
+            if !self.solid(p + d * SPACING) && !self.solid(foot + d * SPACING) {
+                downhill += d;
+            }
+        }
+        downhill.normalize_or_zero() * 4.9
+    }
     fn solid(&self, p: Vec3) -> bool {
         if blocked(self.terrain, p) {
             return true;
@@ -146,6 +182,38 @@ impl Fluid {
             let x = origin + radius * (angle.cos() * side + angle.sin() * up);
             if inside(x) && !blocked(world, x) {
                 self.add(x, velocity);
+            }
+        }
+    }
+
+    /// Emit complete discs one rest spacing apart along the moving water column.
+    pub fn camera_jet(&mut self, world: &World, eye: Vec3, forward: Vec3) {
+        const SPEED: f32 = 6.5;
+        self.jet_travel += SPEED * DT;
+        if self.jet_travel < SPACING {
+            return;
+        }
+        self.jet_travel -= SPACING;
+        let right = forward.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+        let up = right.cross(forward);
+        let nozzle = forward * 0.55 - up * 0.48;
+        let direction = (forward * 5.0 - nozzle).normalize();
+        let disc_up = right.cross(direction);
+        for row in -2i32..=2 {
+            for col in -2i32..=2 {
+                if row * row + col * col > 5 || self.count() == LIMIT {
+                    continue;
+                }
+                let offset = nozzle + (right * row as f32 + disc_up * col as f32) * SPACING
+                    + direction * self.jet_travel;
+                // Check each outlet independently where the wide nozzle meets a bank.
+                let steps = (offset.length() * SUBUNITS as f32 * 2.).ceil() as usize;
+                if inside(eye + offset)
+                    && (1..=steps)
+                        .all(|i| !blocked(world, eye + offset * (i as f32 / steps as f32)))
+                {
+                    self.add(eye + offset, direction * SPEED);
+                }
             }
         }
     }
@@ -231,8 +299,14 @@ impl Fluid {
             self.correction[pair.a] += delta + contact;
             self.correction[pair.b] -= delta + contact;
         }
-        for (x, delta) in self.predicted.iter_mut().zip(&self.correction) {
-            *x = slide(world, *x, delta.clamp_length_max(SPACING * 0.3));
+        for ((x, delta), free) in self
+            .predicted
+            .iter_mut()
+            .zip(&self.correction)
+            .zip(&self.free_flight)
+        {
+            let d = delta.clamp_length_max(SPACING * 0.3);
+            *x = if *free { *x + d } else { slide(world, *x, d) };
         }
     }
     pub fn step(&mut self, terrain: &World, bodies: &[Body]) {
@@ -244,9 +318,22 @@ impl Fluid {
                 .collect(),
         };
         self.predicted.clear();
+        self.free_flight.clear();
+        self.clear_bins.clear();
         for p in &self.particles {
+            let bin = (p.x / DX).floor().as_ivec3();
+            let free = *self
+                .clear_bins
+                .entry(bin)
+                .or_insert_with(|| world.clear_bin(bin));
+            self.free_flight.push(free);
+            let mut acceleration = Vec3::NEG_Y * 9.81;
+            if !free && p.v.length_squared() < 0.25 {
+                acceleration += world.runoff(p.x);
+            }
+            let d = (p.v + acceleration * DT).clamp_length_max(12.) * DT;
             self.predicted
-                .push(slide(&world, p.x, (p.v - Vec3::Y * 9.81 * DT) * DT));
+                .push(if free { p.x + d } else { slide(&world, p.x, d) });
         }
         for _ in 0..2 {
             self.constrain_density(&world);
@@ -312,38 +399,84 @@ impl Fluid {
         )
     }
     pub fn mesh(&self, world: &World) -> MicroTree {
+        self.build_surface(world, cell(ORIGIN), EDGE)
+    }
+
+    /// Tighten the raycaster's entry/exit box around the published liquid.
+    pub fn render_surface(&self, world: &World) -> (Vec3, usize, MicroTree) {
+        let base = cell(ORIGIN);
+        let (mut lo, mut hi) = (IVec3::splat(EDGE as i32), IVec3::ZERO);
+        for p in &self.particles {
+            let q = cell(p.x) - base;
+            lo = lo.min(q);
+            hi = hi.max(q);
+        }
+        lo = (lo - IVec3::splat(2)).max(IVec3::ZERO) / 4 * 4;
+        hi = (hi + IVec3::splat(3)).min(IVec3::splat(EDGE as i32));
+        let edge = ((hi - lo).max_element().max(4) as usize).next_power_of_two();
+        let origin = base + lo;
+        (
+            origin.as_vec3() / SUBUNITS as f32,
+            edge,
+            self.build_surface(world, origin, edge),
+        )
+    }
+    fn build_surface(&self, world: &World, origin: IVec3, edge: usize) -> MicroTree {
         // Sample the continuous density field only when building a render cache.
         // A compact radial kernel gives touching parcels a continuous surface.
         // The support spans one rest spacing in every direction. At a cell
         // shared by eight regularly spaced parcels their kernels overlap.
-        let render_radius = SPACING * SUBUNITS as f32;
-        let mut density = HashMap::<IVec3, f32>::new();
+        let radius = SPACING * SUBUNITS as f32;
+        let mut bricks = HashMap::<IVec3, [f32; 64]>::new();
         for p in &self.particles {
-            let centre = p.x * SUBUNITS as f32 - Vec3::splat(0.5);
-            let lo = (centre - Vec3::splat(render_radius)).ceil().as_ivec3();
-            let hi = (centre + Vec3::splat(render_radius)).floor().as_ivec3();
-            for z in lo.z..=hi.z {
-                for y in lo.y..=hi.y {
-                    for x in lo.x..=hi.x {
-                        let q = IVec3::new(x, y, z);
-                        let w = 1.
-                            - q.as_vec3().distance_squared(centre)
-                                / (render_radius * render_radius);
-                        if w > 0. {
-                            *density.entry(q).or_default() += w * w;
+            let centre = p.x * SUBUNITS as f32 - origin.as_vec3() - Vec3::splat(0.5);
+            let lo = (centre - Vec3::splat(radius))
+                .ceil()
+                .as_ivec3()
+                .max(IVec3::ZERO);
+            let hi = (centre + Vec3::splat(radius)).floor().as_ivec3().min(
+                (cell(ORIGIN) + IVec3::splat(EDGE as i32 - 1) - origin)
+                    .min(IVec3::splat(edge as i32 - 1)),
+            );
+            for bz in lo.z / 4..=hi.z / 4 {
+                for by in lo.y / 4..=hi.y / 4 {
+                    for bx in lo.x / 4..=hi.x / 4 {
+                        let key = IVec3::new(bx, by, bz);
+                        let brick = bricks.entry(key).or_insert([0.; 64]);
+                        let base = key * 4;
+                        let start = (lo - base).max(IVec3::ZERO);
+                        let end = (hi - base).min(IVec3::splat(3));
+                        let c = centre - base.as_vec3();
+                        for z in start.z..=end.z {
+                            for y in start.y..=end.y {
+                                let yz = (y as f32 - c.y).powi(2) + (z as f32 - c.z).powi(2);
+                                for x in start.x..=end.x {
+                                    let w = (1.
+                                        - (yz + (x as f32 - c.x).powi(2)) / (radius * radius))
+                                        .max(0.);
+                                    brick[(x + 4 * y + 16 * z) as usize] += w * w;
+                                }
+                            }
                         }
                     }
                 }
             }
         }
-        let surface = density
-            .into_iter()
-            .filter_map(|(q, w)| (w >= 0.33).then_some(q));
-        MicroTree::from_points(
-            EDGE,
-            surface
-                .filter(|&q| in_domain(q) && air(world, q))
-                .map(|q| ((q - cell(ORIGIN)).as_uvec3().to_array(), 0xffa78336)),
+        MicroTree::from_bricks(
+            edge,
+            bricks.into_iter().filter_map(|(key, density)| {
+                let base = origin + key * 4;
+                let mut colors = [0; 64];
+                let mut occupied = false;
+                for (i, d) in density.into_iter().enumerate() {
+                    let q = base + IVec3::new(i as i32 & 3, (i as i32 >> 2) & 3, i as i32 >> 4);
+                    if d >= 0.33 && air(world, q) {
+                        colors[i] = 0xffa78336;
+                        occupied = true;
+                    }
+                }
+                occupied.then_some((key.as_uvec3().to_array().map(|x| x as usize), colors))
+            }),
         )
     }
     pub fn litres(&self) -> f32 {
@@ -376,6 +509,63 @@ pub fn dam_demo() -> (World, Fluid) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn nozzle_forms_a_connected_stream_in_free_flight() {
+        let world = World::default();
+        let mut water = Fluid::default();
+        let eye = Vec3::new(0., 5., 0.);
+        for _ in 0..44 {
+            water.camera_jet(&world, eye, Vec3::X);
+            water.step(&world, &[]);
+        }
+        let (origin, _, mesh) = water.render_surface(&world);
+        let wet = |q: IVec3| {
+            mesh.sample((q - cell(origin)).as_i64vec3().to_array(), 1)
+                .is_some_and(|(color, _)| color != 0)
+        };
+        let seed = (9..17)
+            .map(|x| IVec3::new(x, 73, 0))
+            .find(|&q| wet(q))
+            .unwrap();
+        let mut visited = std::collections::HashSet::from([seed]);
+        let mut stack = vec![seed];
+        while let Some(q) = stack.pop() {
+            for dir in [
+                IVec3::X,
+                IVec3::NEG_X,
+                IVec3::Y,
+                IVec3::NEG_Y,
+                IVec3::Z,
+                IVec3::NEG_Z,
+            ] {
+                let next = q + dir;
+                if !visited.contains(&next) && wet(next) {
+                    visited.insert(next);
+                    stack.push(next);
+                }
+            }
+        }
+        for x in 14..36 {
+            let area = visited.iter().filter(|q| q.x == x).count();
+            assert!(
+                area >= 24,
+                "jet cross section {x} has {area} connected cells"
+            );
+        }
+    }
+    #[test]
+    fn isolated_drop_runs_off_a_voxel_lip() {
+        let mut world = World::default();
+        world.fill_box([-8, 0, -8], [0, 80, 8], 3);
+        world.fill_box([0, 40, -8], [3, 41, 8], 3);
+        let mut water = Fluid::default();
+        water.add(Vec3::new(0.15, 41. / 16. + RADIUS + 0.001, 0.), Vec3::ZERO);
+        for _ in 0..90 {
+            water.step(&world, &[]);
+        }
+        assert!(water.particles[0].x.y < 2.);
+        assert!(water.particles[0].x.x >= 0.);
+    }
     #[test]
     fn spring_water_reaches_the_ravine_bed_after_shutoff() {
         let mut world = World::default();
@@ -410,12 +600,18 @@ mod tests {
             }
         }
         let mut timings = Vec::new();
+        let mut meshes = Vec::new();
         for _ in 0..90 {
             let t = Instant::now();
             fluid.step(&world, &[]);
             timings.push(t.elapsed());
+            let t = Instant::now();
+            std::hint::black_box(fluid.render_surface(&world));
+            meshes.push(t.elapsed());
         }
         timings.sort();
+        meshes.sort();
+        eprintln!("surface median {:?}, p95 {:?}", meshes[45], meshes[85]);
         eprintln!(
             "4096 parcels: median {:?}, p95 {:?}",
             timings[45], timings[85]

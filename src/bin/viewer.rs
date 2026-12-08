@@ -476,6 +476,8 @@ async fn run() {
     let mut menu = tool_menu::Menu::default();
     menu.spring = !water_demo;
 
+    let mut water_origin = fluid::ORIGIN;
+    let mut water_edge = fluid::EDGE;
     let mut fluid_time = 0.;
     let mut fluid_ms = 0.;
     let mut spraying = false;
@@ -1035,10 +1037,7 @@ async fn run() {
                         while fluid_time>=fluid::DT {
                             if menu.spring && fluid.count()<fluid::LIMIT/2 {fluid.emit(&world,Vec3::new(0.2,10.85,4.),Vec3::new(1.8,0.,0.),1);}
                             if spraying && free && (captured || !gui.is_pointer_over_area()) {
-                                let start=eye+aim*0.16;
-                                if picking::pick_window(&world,eye*TERRAIN_SCALE,aim,0.16*TERRAIN_SCALE,window_min,tiles).is_none(){
-                                    fluid.emit(&world,start,aim*6.5,3);
-                                }
+                                fluid.camera_jet(&world,eye,aim);
                             }
                             fluid.step(&world,&bodies);
                             for body in &mut bodies {body.apply_water(&fluid,f64::from(fluid::DT));}
@@ -1046,7 +1045,8 @@ async fn run() {
                         }
                         if steps>0 {
                             fluid_ms=begin.elapsed().as_secs_f32()*1000./steps as f32;
-                            let mesh=fluid.mesh(&world);
+                            let (origin,edge,mesh)=fluid.render_surface(&world);
+                            water_origin=origin;water_edge=edge;
                             queue.write_buffer(&object_buffer,(water_offset*4) as u64,bytemuck::cast_slice(mesh.words()));
                         }
                     }
@@ -1076,7 +1076,7 @@ async fn run() {
                     }
                     for (slot, origin, edge, pitch, offset, visible) in [
                         (grass_slot, forest::metres(gigavox::meadow::origin()), gigavox::meadow::EDGE, 16.0, grass_base + (start.elapsed().as_millis() as usize / 220 % gigavox::meadow::FRAMES)*grass_capacity, grass_visible),
-                        (water_slot, fluid::ORIGIN.as_dvec3(), fluid::EDGE, TERRAIN_SCALE, water_offset, fluid.count()>0),
+                        (water_slot, water_origin.as_dvec3(), water_edge, TERRAIN_SCALE, water_offset, fluid.count()>0),
                     ] {
                         let j = 6 + slot * 4;
                         data[j] = (origin.as_vec3() * TERRAIN_SCALE).extend(if visible { pitch / TERRAIN_SCALE } else { 0.0 }).to_array();

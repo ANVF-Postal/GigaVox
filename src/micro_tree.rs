@@ -104,6 +104,14 @@ impl MicroTree {
             bricks.entry(p.map(|v| v / 4)).or_insert([0u32; 64])[index(4, p.map(|v| v % 4))] =
                 color;
         }
+        Self::from_bricks(edge, bricks.into_iter())
+    }
+
+    pub(crate) fn from_bricks(
+        edge: usize,
+        bricks: impl Iterator<Item = ([usize; 3], [u32; 64])>,
+    ) -> Self {
+        use std::collections::BTreeMap;
         let mut words = vec![0; 2];
         let mut nodes = BTreeMap::new();
         for (p, brick) in bricks {

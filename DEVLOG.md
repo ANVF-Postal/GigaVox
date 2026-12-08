@@ -220,3 +220,9 @@ To reproduce, use `--water-demo` and leave the gate intact. Add a short burst in
 The viewer now uses a position-based fluid solver for spray, running water and pools. Equal-mass parcels exchange pressure corrections over a 25 cm neighbourhood, followed by viscosity and terrain/body contacts. The CPU samples a density field at terrain resolution for the GPU raycaster. The same simulation runs in the ravine and in the isolated `--water-demo` channel. The older voxel-pooling implementation is preserved in `voxel_matter.rs` as a potential basis for powder. The grid brook and its menu switch have been removed.
 
 Run `cargo test --release --lib fluid::tests` for the dam, jet-impact and right-angle channel tests. The bend test compares the downstream velocity of the original water against an unforced control. Try `cargo run --release --bin viewer -- --water-demo` to cut the gate and spray the receiving pool.
+
+### A connected camera jet and wall runoff
+
+The camera nozzle lays down a disc of equal-speed parcels each time the stream travels one parcel spacing. A terrain check from the eye to each outlet keeps the wide nozzle from spraying through thin walls. Slow parcels resting on narrow voxel lips can slide toward a nearby drop. The solver skips detailed boundary checks in bins with sufficient clearance. Surface reconstruction accumulates density in bricks and the raycaster receives a brick-aligned volume fitted to the water.
+
+On the release compact-water benchmark with 4,096 parcels, median solver time went from 8.02 to 6.54 ms and CPU surface construction from 6.80 to 2.52 ms. These timings cover separate operations and exclude GPU rendering. The regression tests cover connected cross-sections of the rendered jet and an isolated parcel draining off a voxel lip.
