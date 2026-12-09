@@ -244,3 +244,9 @@ On the same 20,000 L release pool benchmark, median field-step timing was about 
 ### Water surface axis correction
 
 The volume renderer filled each 4³ render brick by its flat array index. That fills slices along the Z axis, producing the parallel bars visible at the spring. The occupancy order now fills complete horizontal X-Z layers from the bottom up. A regression test samples every fine voxel of a half-full cell and requires two complete lower layers.
+
+### Spring flow and fine terrain occupancy
+
+The spring screenshot showed rows of shallow water separated by terrain. The field previously rejected an entire 25 cm cell if even one of its 64 fine terrain voxels was solid. It also spread a small amount of water sideways from nearly empty cells every step. The field now measures usable space inside each cell against the 6.25 cm terrain lattice. Sideways flow holds a shallow remainder once momentum fades, while gravity can still drain it downhill. The renderer fills complete horizontal layers of available fine voxels so low volumes do not turn into long one-voxel stripes.
+
+A ten-second generated-ravine spring test retains 1,171.9 L, reaches downstream, and keeps the water to fewer than 1,000 active cells. Before this change, the same input occupied 2,532 cells, most with only a trace of water. A 20,000 L synthetic pool measured about 3.0 ms per field step and 4.8 ms for CPU surface construction on the cloud CPU. The render pass and frame pacing are outside those timings. The field is still a simplified flow model and needs further comparison with the desired creek and wave behavior.
