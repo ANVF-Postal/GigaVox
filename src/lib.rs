@@ -86,9 +86,11 @@ fn child_index(p:Position,level:u32)->usize {
 #[derive(Default)]
 pub struct World {
     bricks: HashMap<Position, Node>,
+    revision: u64,
 }
 fn root(p:Position)->Position {p.map(|v|v.div_euclid(EDGE as i64))}
 impl World {
+    pub fn revision(&self) -> u64 { self.revision }
     pub fn get(&self,p:Position)->Material {
         self.bricks.get(&root(p)).map_or(AIR,|n|n.get(p,ROOT_LEVEL))
     }
@@ -97,6 +99,7 @@ impl World {
     /// Returns false for unsupported levels; does not modify the world.
     pub fn set_cell(&mut self,p:Position,level:u32,material:Material)->bool {
         if level>ROOT_LEVEL{return false;}
+        self.revision = self.revision.wrapping_add(1);
         let key=root(p);
         let node=self.bricks.entry(key).or_insert(Node::Leaf(AIR));
         node.set(p,ROOT_LEVEL,level,material);
@@ -185,16 +188,17 @@ impl World {
     }
     pub fn root_node_count(&self,b:Position)->usize{self.bricks.get(&b).map_or(0,Node::nodes)}
     /// Transfer independently generated, disjoint roots into the resident world.
-    pub fn merge_region(&mut self,other:World){self.bricks.extend(other.bricks);}
+    pub fn merge_region(&mut self,other:World){self.bricks.extend(other.bricks);self.revision=self.revision.wrapping_add(1);}
     /// Drop roots outside a half-open tile window, keeping overlapping nodes in place.
     pub fn retain_window(&mut self,min:[i64;2],max:[i64;2]){
+        self.revision=self.revision.wrapping_add(1);
         self.bricks.retain(|b,_|{
             let x=b[0].div_euclid(16);let z=b[2].div_euclid(16);
             x>=min[0]&&x<max[0]&&z>=min[1]&&z<max[1]
         });
     }
     pub fn clone_window(&self,min:[i64;2],max:[i64;2])->World{
-        World{bricks:self.bricks.iter().filter(|(b,_)|{
+        World{revision:self.revision,bricks:self.bricks.iter().filter(|(b,_)|{
             let x=b[0].div_euclid(16);let z=b[2].div_euclid(16);
             x>=min[0]&&x<max[0]&&z>=min[1]&&z<max[1]
         }).map(|(b,n)|(*b,n.clone())).collect()}

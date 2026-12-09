@@ -1042,7 +1042,7 @@ async fn run() {
                         let mut steps=0;
                         let aim=aim_direction(forward,cursor,&config,captured);
                         while fluid_time>=volume_fluid::DT {
-                            if menu.spring && fluid.litres()<volume_fluid::CAPACITY_LITRES / 2. {fluid.emit(&world,Vec3::new(0.2,10.85,4.),Vec3::new(1.8,0.,0.),1);}
+                            if menu.spring && fluid.litres()<volume_fluid::CAPACITY_LITRES / 2. {fluid.emit(&world,Vec3::new(0.2,10.85,4.),Vec3::new(1.8,0.,0.),3);}
                             if spraying && free && (captured || !gui.is_pointer_over_area()) {
                                 fluid.camera_jet(&world,eye,aim);
                             }
